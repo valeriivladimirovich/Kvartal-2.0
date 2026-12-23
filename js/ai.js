@@ -1,5 +1,5 @@
 'use strict';
-const PLAN = { plant: 1, factory: 1, gun: 3, sam: 2, pad: 1, radar: 1, depot: 1, ew: .5, airfield: .45, bunker: .8, yard: .3 };
+const PLAN = { plant: 1, factory: 1, gun: 3, sam: 2, pad: 1, radar: 1, depot: 1, ew: .5, farm: .9, solar: .4, refinery: .5, repair: .45, shelter: .4, airfield: .45, bunker: .8, yard: .3 };
 function think(s, dt) {
   const p = S.sides[s]; p.strike -= dt; p.think -= dt; if (p.think > 0) return; p.think = 2.5 + rnd() * 2;
   const n = {}; for (const e of S.ents) if (e.s === s) n[e.t] = (n[e.t] || 0) + 1; const c = t => n[t] || 0, q = econ(s), big = 1 + S.t / 150;
@@ -27,7 +27,7 @@ function think(s, dt) {
 }
 const near = (l, p) => { let b = null, d = 1e9; for (const e of l) { const q = dist(e, p); if (q < d) { d = q; b = e; } } return b; };
 function aiStrike(s, p) {
-  const w = { plant: 5, factory: 4, sam: 3, pad: 3, airfield: 3, depot: 2, radar: 2, city: 2, yard: 2, ew: 2, gun: 1, bunker: 1, inf: 1, tank: 2, art: 2, ship: 2 }, home = mine(s, 'city')[0]; if (!home) return;
+  const w = { refinery: 5, solar: 2, farm: 1, repair: 2, shelter: 1, plant: 5, factory: 4, sam: 3, pad: 3, airfield: 3, depot: 2, radar: 2, city: 2, yard: 2, ew: 2, gun: 1, bunker: 1, inf: 1, tank: 2, art: 2, ship: 2 }, home = mine(s, 'city')[0]; if (!home) return;
   let t = null, b = -1; for (const e of S.ents) if (foes(e.s, s)) { const v = w[e.t] * rnd() * (S.sides.length > 2 ? 80 / (60 + dist(e, home)) : 1); if (v > b) { b = v; t = e; } } if (!t) return;
   const m = { x: (home.x + t.x) / 2, y: (home.y + t.y) / 2 }, way = [{ x: clamp(m.x + (rnd() - .5) * 90, 8, W - 8), y: clamp(m.y + (rnd() - .5) * 130, 8, H - 8) }];
   const n = Math.min(3 + S.t / 60 | 0, 10, p.money / 45 | 0, p.ammo / 6 | 0);

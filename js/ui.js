@@ -29,13 +29,13 @@ function begin(mode, cfg, me) {
 function enter() {
   EV = []; Gfx.newWorld(); ui.sel.clear(); ui.tool = ui.kind = null; ui.route = []; ui.draw = ui.box = ui.mouse = null; ui.on = G.mode !== 'demo'; $('end').hidden = true; $('wait').hidden = true; $('alarm').hidden = true;
   document.body.className = ui.on ? 'play' : 'home'; $('talk').hidden = G.mode !== 'net'; $('chat').hidden = true; for (const b of $('speed').children) b.hidden = G.mode === 'net' && +b.dataset.n > 1; if (ui.on) { setSpeed(1); tabTo('air'); bar(); }
-  const c = mine(G.me, 'city'), k = c.find(e => e.cap) || c[0]; Gfx.cam.shake = 0; if (ui.on && k) { Gfx.cam.x = k.x; Gfx.cam.y = k.y + 6; Gfx.cam.d = innerWidth < 760 ? 105 : 115; }
+  const c = mine(G.me, 'city'), k = c.find(e => e.cap) || c[0]; Gfx.cam.shake = 0; if (ui.on && k) { Gfx.cam.x = k.x; Gfx.cam.y = k.y + 6; Gfx.cam.d = innerWidth < innerHeight ? 72 : 84; }
 }
 function solo() { const o = optRead($('opts'), ['map', 'ai', 'mode', 'k']); store.set('solo', o); const n = o.mode === 'teams' ? 3 : o.ai; begin('solo', { seed: Math.random() * 1e6 | 0, map: o.map, sides: makeSides([{ name: 'Вы', tok: '' }], { mode: o.mode, ai: n, k: o.k }) }, 0); }
 function demo() { const n = Math.random() < .5 ? 2 : 4; begin('demo', { seed: [4207, 118, 977, 31][Math.random() * 4 | 0], map: 'cont', sides: Array.from({ length: n }, (_, i) => ({ name: '', kind: 'ai', team: i, k: 1.3 })) }, 0); S.t = 128; for (const p of S.sides) { p.money = 2600; p.strike = 1 + Math.random() * 6; } demo.at = 0; }
-function home() { if (G.sess) { G.sess.close(); G.sess = null; } Snd.quiet(); document.querySelectorAll('dialog[open]').forEach(d => d.close()); demo(); const s = store.get('save'), n = store.get('net'); $('cont').hidden = !(s && s.S) && !(n && Date.now() - n.at < 9e5); $('cont').textContent = n && Date.now() - n.at < 9e5 ? 'Вернуться в бой' : 'Продолжить'; }
+function home() { if (G.sess) { G.sess.close(); G.sess = null; } Snd.quiet(); document.querySelectorAll('dialog[open]').forEach(d => d.close()); demo(); const s = store.get('save'), n = store.get('net'); $('cont').hidden = !(s && s.S && s.S.v === 3) && !(n && Date.now() - n.at < 9e5); $('cont').textContent = n && Date.now() - n.at < 9e5 ? 'Вернуться в бой' : 'Продолжить'; }
 function save() { if (G.mode !== 'solo') return; store.set('save', S.over !== null ? null : { S }); }
-function resume(s) { try { buildMap(s.seed, s.map); S = s; begin('solo', null, 0); return true; } catch { store.set('save', null); return false; } }
+function resume(s) { try { if (s.v !== 3) throw 0; buildMap(s.seed, s.map); S = s; begin('solo', null, 0); return true; } catch { store.set('save', null); return false; } }
 function setSpeed(n) { G.speed = n; for (const b of $('speed').children) b.setAttribute('aria-pressed', +b.dataset.n === n); }
 
 // ---- нижняя панель ----
@@ -68,11 +68,11 @@ function tip() {
 function hud() {
   if (!ui.on || !S) return; const p = S.sides[G.me], q = econ(G.me); $('money').textContent = Math.floor(p.money); $('money2').textContent = '+' + q.money.toFixed(1); $('ammo').textContent = Math.floor(p.ammo) + '/' + q.cap; $('ammo2').textContent = '+' + q.ammo.toFixed(1);
   $('power').textContent = Math.round(q.make) + '/' + q.use; $('power2').textContent = q.eff < 1 ? 'не хватает' : ''; $('pw').classList.toggle('bad', q.eff < 1); $('ad').textContent = 'ПВО: ' + AD_MODES[p.ad].toLowerCase();
-  const w = S.sides.map((s, i) => `<li class="${s.alive ? '' : 'out'} ${i === G.me ? 'me' : ''}" style="--c:${NATIONS[i].c}"><i></i>${esc(i === G.me && G.mode === 'solo' ? NATIONS[i].n : s.human ? s.name : NATIONS[i].n)}${s.human && s.kind === 'ai' ? ' (ИИ)' : ''} ${mine(i, 'city').length}</li>`).join(''); if ($('who').innerHTML !== w) $('who').innerHTML = w;
+  const w = S.sides.map((s, i) => `<li class="${s.alive ? '' : 'out'} ${i === G.me ? 'me' : ''}" style="--c:${NATIONS[i].c}"><i></i>${esc(i === G.me && G.mode === 'solo' ? NATIONS[i].n : s.human ? s.name : NATIONS[i].n)}${s.human && s.kind === 'ai' ? ' (ИИ)' : ''} ${mine(i, 'city').length}</li>`).join(''); if (G.who !== w) $('who').innerHTML = G.who = w;
   const tm = tmId(), n = tm < 0 ? 0 : S.air.filter(a => S.sides[a.s].team !== tm && AIR[a.k].dmg && airSeen(a, tm)).length; $('alarm').hidden = !n; if (n) $('alarm').textContent = 'Воздушная тревога, целей: ' + n; G.alarm = n;
   Snd.loop(S.paused || G.speed === 0 && G.mode === 'solo' ? [] : S.air.filter(a => tm < 0 || airSeen(a, tm)), n > 0 && !S.paused && G.speed > 0 && S.over === null);
   for (const k of LISTS[G.tab]) { const b = $('c-' + k); if (!b) continue; let poor; if (G.tab === 'tech') { const l = tech(G.me, k), r = p.res && p.res.k === k; poor = !r && (p.res || l > 2 || p.money < 300 * (l + 1)); if (r) b.style.setProperty('--p', (1 - p.res.left / p.res.all) * 100 + '%'); } else { const T = TYPES[k] || AIR[k], c = G.tab === 'air' ? salvoOf(k) : 1; poor = p.money < T.cost * c || AIR[k] && (p.ammo < T.ammo * c || !mine(G.me, T.from).length); } b.classList.toggle('poor', !!poor); }
-  const now = performance.now(); $('log').innerHTML = G.log.filter(l => now - l.t < 8000).slice(-5).map(l => `<li class="${l.bad ? 'bad' : ''}">${l.who !== undefined ? `<b style="color:${NATIONS[l.who].c}">${esc(S.sides[l.who].name)}:</b> ` : ''}${esc(l.m)}</li>`).join(''); tip(); Over.drawMini(tm);
+  const now = performance.now(); const lh = G.log.filter(l => now - l.t < 8000).slice(-5).map(l => `<li class="${l.bad ? 'bad' : ''}">${l.who !== undefined ? `<b style="color:${NATIONS[l.who].c}">${esc(S.sides[l.who].name)}:</b> ` : ''}${esc(l.m)}</li>`).join(''); if (G.logH !== lh) $('log').innerHTML = G.logH = lh; tip(); Over.drawMini(tm);
   if (G.mode === 'net') { const s = G.sess, m = s.want ? 'Синхронизация' + (s.rx ? ` ${Math.round(s.rx.parts.length / s.rx.n * 100)}%` : '…') : s.waiting >= 0 && s.stall > .8 ? `Ждём: ${S.sides[s.waiting].name}` : S.paused ? 'Пауза' : ''; $('wait').hidden = !m; $('wait').textContent = m; } else $('wait').hidden = true;
 }
 const logMsg = (m, bad, who) => { G.log.push({ m, bad, who, t: performance.now() }); if (G.log.length > 12) G.log.shift(); };
@@ -104,7 +104,7 @@ cv.addEventListener('pointermove', e => {
   if (ptr.size === 2) { p.x = e.clientX; p.y = e.clientY; const [a, b] = [...ptr.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (pinch) zoom(pinch / d, (a.x + b.x) / 2, (a.y + b.y) / 2); pinch = d; pan(dx / 2, dy / 2); return; }
   moved += Math.abs(dx) + Math.abs(dy); if (ui.box) { ui.box.x2 = e.clientX; ui.box.y2 = e.clientY; } else if (ui.draw) { const w = Gfx.toWorld(e.clientX, e.clientY); if (dist(ui.draw.pts[ui.draw.pts.length - 1], w) > 5 && ui.draw.pts.length < 60) ui.draw.pts.push({ x: clamp(w.x, 2, W - 2), y: clamp(w.y, 2, H - 2) }); } else if (moved > 7) pan(dx, dy); p.x = e.clientX; p.y = e.clientY;
 });
-function pan(dx, dy) { const k = Gfx.cam.d * 2 * Math.tan((innerWidth < innerHeight ? 23 : 17) * PI / 180) / innerHeight; Gfx.cam.x -= dx * k; Gfx.cam.y -= dy * k * 1.15; }
+function pan(dx, dy) { const k = Gfx.cam.d * 2 * Math.tan((innerWidth < innerHeight ? 23 : 17) * PI / 180) / innerHeight; Gfx.cam.x -= dx * k; Gfx.cam.y -= dy * k; }
 function up(e) {
   if (!ptr.delete(e.pointerId)) return; const d = ui.draw, b = ui.box; ui.draw = ui.box = null; if (e.type === 'pointercancel') return;
   if (b && moved > 7) { ui.sel.clear(); for (const u of mine(G.me)) if (TYPES[u.t].unit) { const q = Gfx.toScreen(u.x, u.y); if (q.x > Math.min(b.x, b.x2) && q.x < Math.max(b.x, b.x2) && q.y > Math.min(b.y, b.y2) && q.y < Math.max(b.y, b.y2)) ui.sel.add(u.id); } return tip(); }
@@ -167,7 +167,7 @@ let lastF = performance.now(), hudT = 0, slow = 0, fast = 0;
 function frame(now) {
   requestAnimationFrame(frame); const raw = (now - lastF) / 1000, dt = Math.min(.1, raw); lastF = now; if (!S) return; const c = Gfx.cam;
   if (ui.on) { const v = c.d * dt * .8, k = (a, b) => keys.has(a) || keys.has(b); if (k('KeyA', 'ArrowLeft')) c.x -= v; if (k('KeyD', 'ArrowRight')) c.x += v; if (k('KeyW', 'ArrowUp')) c.y -= v; if (k('KeyS', 'ArrowDown')) c.y += v; }
-  else { demo.at = (demo.at || 0) - dt; if (demo.at <= 0) { demo.at = 16; const a = S.air.find(q => AIR[q.k].dmg && q.path.length) , t = a ? a.path[a.path.length - 1] : near(mine(0, 'city'), { x: W / 2, y: H / 2 }); if (t) { c.x = t.x; c.y = t.y + 14; c.d = 78 + Math.random() * 40; } } if (!matchMedia('(prefers-reduced-motion:reduce)').matches) { c.x += dt * 1.1; c.d += dt * .8; } }
+  else { demo.at = (demo.at || 0) - dt; if (demo.at <= 0) { demo.at = 16; const a = S.air.find(q => AIR[q.k].dmg && q.path.length) , t = a ? a.path[a.path.length - 1] : near(mine(0, 'city'), { x: W / 2, y: H / 2 }); if (t) { c.x = t.x; c.y = t.y + 14; c.d = 74 + Math.random() * 12; } } if (!matchMedia('(prefers-reduced-motion:reduce)').matches) { c.x += dt * 1.1; } }
   const live = G.mode === 'demo' || G.mode === 'net' ? !S.paused : G.speed > 0, al = clamp((G.sess ? G.sess.acc : G.acc) / TICK, 0, 1); Gfx.frame(live ? dt * (G.mode === 'solo' ? Math.min(G.speed, 2) : 1) : .0001, live ? al : 1, tmId()); Over.draw(ui, G.me, tmId(), dt);
   if ((hudT -= dt) < 0) { hudT = .15; hud(); } if (toastT > 0 && (toastT -= dt) <= 0) $('toast').hidden = true; if (G.mode === 'solo' && (G.saveT += dt) > 10) { G.saveT = 0; save(); }
   // слабое устройство: сами снижаем качество

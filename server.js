@@ -1,7 +1,7 @@
 'use strict';
 // Сервер «Ночного роя»: раздаёт игру и пересылает карточки игроков в комнатах. Без зависимостей: node server.js
 const http = require('http'), fs = require('fs'), path = require('path'), os = require('os');
-const PORT = process.env.PORT || 8080, ROOT = __dirname, OPEN = /^\/(index\.html|css\/[\w.-]+|js\/[\w.-]+|vendor\/[\w.-]+)$/;
+const PORT = process.env.PORT || 8080, ROOT = __dirname, OPEN = /^\/(index\.html|css\/[\w.-]+|js\/[\w.-]+)$/;
 const MIME = { html: 'text/html', js: 'text/javascript', css: 'text/css' }, rooms = new Map();
 const cast = (r, m, not) => { const t = 'data: ' + JSON.stringify(m) + '\n\n'; for (const [id, p] of r) if (id !== not && p.res) p.res.write(t); };
 http.createServer((q, a) => {

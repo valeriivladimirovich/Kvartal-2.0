@@ -6,7 +6,12 @@ const TYPES = {
   city:     { n: 'Город', hp: 320, r: 15, power: 0, vis: 34, d: 'Приносит деньги и растёт. Без городов страна выбывает.' },
   factory:  { n: 'Завод', cost: 300, hp: 140, r: 7, power: -2, vis: 20, d: 'Делает боеприпасы и немного денег.' },
   plant:    { n: 'Электро­станция', cost: 250, hp: 120, r: 7, power: 6, vis: 20, d: 'Без энергии заводы и ЗРК работают хуже.' },
-  depot:    { n: 'Склад', cost: 150, hp: 90, r: 6, power: 0, vis: 20, d: 'Плюс 150 к запасу боеприпасов.' },
+  solar:    { n: 'Солнечная станция', cost: 150, hp: 60, r: 6, power: 3, vis: 16, d: 'Дешёвая энергия, но хрупкая.' },
+  farm:     { n: 'Агроферма', cost: 180, hp: 80, r: 7, power: 0, vis: 16, d: 'Приносит деньги, города рядом растут быстрее.' },
+  refinery: { n: 'Нефтезавод', cost: 380, hp: 130, r: 8, power: -1, vis: 20, d: 'Заводы работают на 40% лучше. Взрывается вместе с соседями.' },
+  repair:   { n: 'Ремонтная база', cost: 240, hp: 120, r: 6, power: -1, vis: 24, d: 'Быстро чинит части и здания вокруг.' },
+  shelter:  { n: 'Убежище', cost: 160, hp: 220, r: 5, power: 0, vis: 18, d: 'Город рядом получает на 35% меньше урона.' },
+  depot:    { n: 'Склад', cost: 150, hp: 90, r: 6, power: 0, vis: 20, d: 'Плюс 150 к запасу боеприпасов. Детонирует, если его разбить.' },
   pad:      { n: 'Пусковая', cost: 200, hp: 110, r: 6, power: 0, vis: 20, d: 'Запускает дроны и ракеты.' },
   airfield: { n: 'Аэродром', cost: 420, hp: 180, r: 10, power: -1, vis: 28, d: 'Нужен для бомбардировщиков и истребителей.' },
   yard:     { n: 'Верфь', cost: 380, hp: 160, r: 7, power: -1, vis: 28, coast: 1, d: 'Строится на берегу и спускает корветы.' },
@@ -36,7 +41,7 @@ const TECH = {
   arm: { n: 'Броня', d: 'Части получают на 14% меньше урона' }, net: { n: 'Защита связи', d: 'РЭБ врага слабее на треть' },
 };
 const AD_MODES = ['Огонь по всему', 'Беречь ракеты', 'Только по ракетам'];
-let S = null, EV = []; // EV — события для картинки и звука, на бой не влияют
+let S = null, EV = [], OWNV = 0; // EV — события для картинки и звука, на бой не влияют
 const ev = (k, x, y, o) => { if (EV.length < 400) EV.push(Object.assign({ k, x, y }, o)); };
 const say = (s, m, bad, x, y) => ev('say', x, y, { s, m, bad });
 function rnd() { let t = S.r = (S.r + 0x6D2B79F5) | 0; t = Math.imul(t ^ (t >>> 15), 1 | t); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }
@@ -51,7 +56,7 @@ const airSeen = (a, tm) => S.sides[a.s].team === tm || (S.avis[cellAt(a.x, a.y)]
 // cfg: { seed, map, sides: [{ name, kind: 'human'|'ai', team, k, tok }] }
 function newGame(cfg) {
   buildMap(cfg.seed, cfg.map); const n = cfg.sides.length;
-  S = { v: 2, gid: cfg.gid || '', seed: cfg.seed, map: cfg.map, tick: 0, t: 0, id: 1, r: cfg.seed | 0, paused: false, over: null, ents: [], air: [], shots: [], queue: [], own: [], vis: [], avis: [],
+  S = { v: 3, gid: cfg.gid || '', seed: cfg.seed, map: cfg.map, tick: 0, t: 0, id: 1, r: cfg.seed | 0, paused: false, over: null, ents: [], air: [], shots: [], queue: [], own: [], vis: [], avis: [],
     sides: cfg.sides.map((c, i) => ({ name: c.name, kind: c.kind, tok: c.tok || '', team: c.team, k: c.k, human: c.kind === 'human', ep: 0, tk: 0, alive: true, money: 750, ammo: 130, ad: 0, eff: 1, tech: {}, res: null, think: 3 + i, strike: (36 + i * 4) / (c.k * c.k), stat: { down: 0, sent: 0, razed: 0, lost: 0 } })) };
   EV = [];
   const cx = [W / 2, H / 2], base = [];
@@ -74,7 +79,7 @@ function newGame(cfg) {
     S.own.push(o); S.vis.push(0); S.avis.push(0);
   }
   for (let s = 0; s < n; s++) {
-    for (const t of ['plant', 'factory', 'depot', 'pad', 'radar', 'sam', 'gun', 'gun']) autoBuild(s, t, true);
+    for (const t of ['plant', 'factory', 'farm', 'depot', 'pad', 'radar', 'sam', 'gun', 'gun']) autoBuild(s, t, true);
     ['inf', 'tank', 'inf', 'inf'].forEach((t, i) => {
       const cc = mine(s, 'city'), c = cc[(i + 1) % cc.length]; if (!c) return;
       const f = cs.filter(q => q.s !== s).sort((a, b) => dist(a, c) - dist(b, c))[0]; let best = { x: c.x, y: c.y + 14 };
@@ -109,12 +114,13 @@ function autoBuild(s, t, free) {
   return false;
 }
 function econ(s) {
-  let make = 0, use = 0, money = 0, cap = 150, fac = 0;
+  let make = 0, use = 0, money = 0, cap = 150, fac = 0, oil = 0;
   for (const e of S.ents) if (e.s === s) {
     const w = TYPES[e.t].power || 0, h = e.hp / maxHp(e); if (w > 0) make += w * h; else use -= w;
-    if (e.t === 'city') money += (1.7 + 1.2 * e.lvl) * h; else if (e.t === 'factory') fac++; else if (e.t === 'depot') cap += 150;
+    if (e.t === 'city') money += (1.7 + 1.2 * e.lvl) * h; else if (e.t === 'factory') fac++; else if (e.t === 'depot') cap += 150; else if (e.t === 'farm') money += 1.7 * h; else if (e.t === 'refinery') oil++;
   }
   const eff = use ? Math.min(1, make / use) : 1, k = S.sides[s].k * (1 + .15 * tech(s, 'eco'));
+  fac *= 1 + .4 * Math.min(oil, 2);
   return { make, use, eff, cap, money: (money + fac * 1.5 * eff) * k, ammo: (.4 + fac * 1.3 * eff) * k };
 }
 function launch(s, k, n, path, tgt, tid) {
@@ -131,8 +137,10 @@ function launch(s, k, n, path, tgt, tid) {
 }
 function boom(x, y, r, z) { ev('boom', x, y, { r, z: z || 0 }); }
 function hurt(e, d, s) {
-  if (e.hp <= 0) return; if (TYPES[e.t].unit) d *= 1 - .14 * tech(e.s, 'arm'); e.hp -= d; e.hit = S.tick; if (e.hp > 0) return;
-  boom(e.x, e.y, e.t === 'city' ? 20 : TYPES[e.t].unit ? 6 : 11); ev('razed', e.x, e.y, { t: e.t });
+  if (e.hp <= 0) return; if (e.t === 'city' && S.ents.some(o => o.t === 'shelter' && !foes(o.s, e.s) && dist(o, e) < 34)) d *= .65; if (TYPES[e.t].unit) d *= 1 - .14 * tech(e.s, 'arm'); e.hp -= d; e.hit = S.tick; if (e.hp > 0) return;
+  boom(e.x, e.y, e.t === 'city' ? 20 : TYPES[e.t].unit ? 6 : 11); ev('razed', e.x, e.y, { t: e.t, a: e.a, s: e.s, id: e.id });
+  // цепная детонация: топливо и боеприпасы задевают всех вокруг
+  if (e.t === 'refinery' || e.t === 'depot') { boom(e.x, e.y, 17); for (const o of S.ents) if (o !== e && o.hp > 0) { const q = dist(o, e) - (o.t === 'city' ? 8 : 0); if (q < 17) hurt(o, e.t === 'refinery' ? 70 : 45, s); } }
   S.sides[e.s].stat.lost++; if (s >= 0) S.sides[s].stat.razed++;
   say(e.s, 'Потеряно: ' + TYPES[e.t].n.toLowerCase(), 1, e.x, e.y); if (s >= 0 && seenBy(e, team(s))) say(s, 'Уничтожено: ' + TYPES[e.t].n.toLowerCase(), 0, e.x, e.y);
 }
@@ -241,8 +249,8 @@ function stepAir(a, dt) {
 }
 function stepEnt(e, dt) {
   const T = TYPES[e.t], p = S.sides[e.s], mh = maxHp(e); e.cd -= dt;
-  if (e.hp < mh) { const rest = !T.unit || (S.own[cellAt(e.x, e.y)] === e.s || T.sea) && !e.path && p.ammo > 5; if (rest && S.tick - (e.hit || 0) > 80) e.hp = Math.min(mh, e.hp + (T.unit ? 1.6 : e.t === 'city' ? .9 : 1.4) * dt); }
-  if (e.t === 'city') { e.grow = (e.grow || 0) + dt; if (e.grow > 100 && e.lvl < 4 && e.hp > mh * .9) { e.lvl++; e.grow = 0; say(e.s, 'Город вырос', 0, e.x, e.y); } }
+  if (e.hp < mh) { const rest = !T.unit || (S.own[cellAt(e.x, e.y)] === e.s || T.sea) && !e.path && p.ammo > 5; const fix = S.tick % 20 === e.id % 20 ? (e.fix = S.ents.some(o => o.t === 'repair' && !foes(o.s, e.s) && dist(o, e) < 42) ? 1 : 0) : e.fix; if ((rest || fix) && S.tick - (e.hit || 0) > (fix ? 40 : 80)) e.hp = Math.min(mh, e.hp + (T.unit ? 1.6 : e.t === 'city' ? .9 : 1.4) * (fix ? 3.5 : 1) * dt); }
+  if (e.t === 'city') { e.grow = (e.grow || 0) + dt * (S.tick % 20 === e.id % 20 ? e.fed = S.ents.some(o => o.t === 'farm' && o.s === e.s && dist(o, e) < 40) ? 1.5 : 1 : e.fed || 1); if (e.grow > 100 && e.lvl < 4 && e.hp > mh * .9) { e.lvl++; e.grow = 0; say(e.s, 'Город вырос', 0, e.x, e.y); } }
   const hit = 1 + .1 * tech(e.s, 'aim');
   if (e.mag !== undefined) {
     if (e.mag < 4) { e.load = (e.load || 0) + dt * (T.sea ? .7 : .4 + .6 * p.eff); if (e.load > 3.2) { e.load = 0; e.mag++; } }
@@ -296,7 +304,7 @@ function claim(x, y, r, s) {
   for (let j = -r; j <= r; j += CELL) for (let i = -r; i <= r; i += CELL) if (i * i + j * j <= r * r) {
     const px = x + i, py = y + j; if (!inMap(px, py)) continue; const c = cellAt(px, py), o = S.own[c]; if (o === s || !foes(o, s) && S.sides[o].alive) continue;
     const q = len(i, j) + 2; if (S.ents.some(u => TYPES[u.t].unit && foes(u.s, s) && Math.abs(u.x - px) < q && len(u.x - px, u.y - py) < q)) continue;
-    S.own[c] = s;
+    S.own[c] = s; OWNV++;
   }
 }
 // отпечаток состояния: по нему игроки замечают расхождение

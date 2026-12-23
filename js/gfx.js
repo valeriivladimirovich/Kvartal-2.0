@@ -1,323 +1,231 @@
 'use strict';
-// Картинка: рельеф, вода, свет, тени, частицы, постобработка. На ход боя не влияет.
+// Картинка боя: обычный 2D-холст в низком разрешении. Земля нарезана на плитки, которые рисуются один раз; поверх — готовые спрайты.
 const Gfx = (() => {
-  const T = THREE, R = Math.random, V3 = (x, y, z) => new T.Vector3(x, y, z);
-  const NOISE = `float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
-    float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
-    float fb(vec2 p){return vn(p)*.55+vn(p*2.1+7.)*.28+vn(p*4.3+3.)*.17;}`;
-  const U = { uT: { value: 0 }, uN: { value: 0 }, uSun: { value: V3(0, 1, 0) }, uSunC: { value: new T.Color() }, uSky: { value: new T.Color() }, uAmb: { value: new T.Color() }, uOwn: { value: null }, uVis: { value: null }, uBurn: { value: null }, uH: { value: null }, uFog: { value: 1 } };
-  const cam = { x: W / 2, y: H / 2, d: 120, shake: 0 }, opt = { px: 2, high: true };
-  let rend, scene, camera, sun, hemi, rt, rtA, rtB, rtC, rtD, quad, qCam, qScene, mats = {}, inst = {}, world = null, VH = null, terrainMesh, water, trees = [], blocks, houses, parts = { smoke: [], fire: [] }, layers = {}, rings = [], lights = [], projs = [], recs = new Map(), jit, ownTex, visTex, burn, burnTex, burnDirty = 0, ownT = 0, citySig = '', frameN = 0, plane, wood;
-
-  function hAt(x, y) { if (!VH) return 0; x = clamp(x, 0, W - 1.01); y = clamp(y, 0, H - 1.01); const i = x | 0, j = y | 0, u = x - i, v = y - j, o = j * W + i; return (VH[o] * (1 - u) + VH[o + 1] * u) * (1 - v) + (VH[o + W] * (1 - u) + VH[o + W + 1] * u) * v; }
-  const gnd = (x, y) => Math.max(0, hAt(x, y));
-
-  function init(canvas) {
-    rend = new T.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false }); rend.shadowMap.enabled = true; rend.shadowMap.type = T.PCFSoftShadowMap; rend.info.autoReset = false;
-    scene = new T.Scene(); camera = new T.PerspectiveCamera(34, 1, 2, 900); sun = new T.DirectionalLight('#fff', 3); sun.castShadow = true; sun.shadow.bias = -.0006; sun.shadow.normalBias = .25; scene.add(sun, sun.target); hemi = new T.HemisphereLight('#fff', '#543', 1); scene.add(hemi);
-    for (let i = 0; i < 3; i++) { const l = new T.PointLight('#ff9040', 0, 60, 1.6); l.userData = { t: 1, l: 1, i: 0 }; lights.push(l); scene.add(l); }
-    const M0 = window.MODELS_GEO = {}; for (const k in MODELS) M0[k] = buildModel(MODELS[k]);
-    mats.unit = unitMat(false); mats.block = unitMat(true);
-    for (const k in MODELS) { if (['fir', 'oak', 'house'].includes(k)) continue; const n = ['man', 'inf'].includes(k) ? 400 : 160, m = new T.InstancedMesh(M0[k], mats.unit, n); m.setColorAt(0, new T.Color()); m.instanceMatrix.setUsage(T.DynamicDrawUsage); m.instanceColor.setUsage(T.DynamicDrawUsage); m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.count = 0; inst[k] = m; scene.add(m); }
-    layers.smoke = layer(1600, false); layers.fire = layer(1800, true);
-    const rg = new T.RingGeometry(.93, 1, 48); rg.rotateX(-PI / 2); for (let i = 0; i < 10; i++) { const m = new T.Mesh(rg, new T.MeshBasicMaterial({ color: '#ffcf90', transparent: true, blending: T.AdditiveBlending, depthWrite: false, depthTest: false, opacity: 0 })); m.visible = false; rings.push(m); scene.add(m); }
-    qScene = new T.Scene(); qCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1); quad = new T.Mesh(new T.PlaneGeometry(2, 2)); quad.frustumCulled = false; qScene.add(quad);
-    const sh = (f, u) => new T.ShaderMaterial({ uniforms: u, depthTest: false, depthWrite: false, vertexShader: 'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}', fragmentShader: 'varying vec2 v;' + f });
-    mats.bright = sh('uniform sampler2D t;uniform vec2 s;void main(){vec3 c=vec3(0.);for(int i=0;i<4;i++){vec2 o=vec2(i<2?-1.:1.,(i==0||i==2)?-1.:1.)*s;c+=min(texture2D(t,v+o).rgb,vec3(4.));}c*=.25;float l=max(c.r,max(c.g,c.b));gl_FragColor=vec4(c*smoothstep(.85,1.9,l),1.);}', { t: { value: null }, s: { value: new T.Vector2() } });
-    mats.blur = sh('uniform sampler2D t;uniform vec2 s;void main(){vec3 c=texture2D(t,v).rgb*.227;c+=(texture2D(t,v+s*1.385).rgb+texture2D(t,v-s*1.385).rgb)*.316;c+=(texture2D(t,v+s*3.23).rgb+texture2D(t,v-s*3.23).rgb)*.0703;gl_FragColor=vec4(c,1.);}', { t: { value: null }, s: { value: new T.Vector2() } });
-    mats.comp = sh(`uniform sampler2D t,b1,b2;uniform float n,f;vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
-      void main(){vec3 c=texture2D(t,v).rgb+texture2D(b1,v).rgb*.55+texture2D(b2,v).rgb*.6;c+=vec3(1.,.55,.25)*f;c=aces(c*mix(.86,1.45,n));float l=dot(c,vec3(.3,.59,.11));c=mix(vec3(l),c,mix(1.06,.98,n));c=mix(c,c*c*(3.-2.*c),.32);
-      vec2 q=v-.5;c*=1.-dot(q,q)*.55;c=pow(max(c,0.),vec3(1./2.2));gl_FragColor=vec4(c,1.);}`, { t: { value: null }, b1: { value: null }, b2: { value: null }, n: U.uN, f: { value: 0 } });
-    // вода
-    mats.water = new T.ShaderMaterial({ transparent: true, uniforms: U, vertexShader: 'varying vec3 w;void main(){w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}',
-      fragmentShader: NOISE + `uniform float uT,uN;uniform vec3 uSun,uSunC,uSky,uAmb;uniform sampler2D uH;varying vec3 w;
-      void main(){vec2 p=w.xz;float d=clamp(-(texture2D(uH,p/vec2(${W}.,${H}.)).r*8.-6.),0.,6.);
-      vec2 a=p*.35+vec2(uT*.5,uT*.22),b=p*.9-vec2(uT*.4,-uT*.6);float e=.12;
-      float h0=fb(a)*1.2+vn(b)*.5,hx=fb(a+vec2(e,0.))*1.2+vn(b+vec2(e*2.6,0.))*.5,hy=fb(a+vec2(0.,e))*1.2+vn(b+vec2(0.,e*2.6))*.5;
-      vec3 n=normalize(vec3((h0-hx)*1.5,1.,(h0-hy)*1.5)),v=normalize(cameraPosition-w);
-      float fr=.03+.97*pow(1.-max(dot(n,v),0.),5.);vec3 lit=uAmb+uSunC*max(uSun.y,0.)*.35;
-      vec3 deep=vec3(.008,.075,.15),sh=vec3(.05,.36,.4);vec3 c=mix(sh,deep,smoothstep(.0,4.,d))*lit*1.25;
-      c=mix(c,uSky,fr*.75);vec3 r=reflect(-uSun,n);c+=uSunC*pow(max(dot(r,v),0.),160.)*1.6;c+=uSunC*pow(max(dot(r,v),0.),18.)*.045;
-      float fo=smoothstep(.42,.04,d+sin(uT*1.1+vn(p*.4)*7.)*.16)*smoothstep(.35,.62,vn(p*2.2+uT*.25)+.18);fo+=smoothstep(.73,.8,vn(p*vec2(1.3,2.6)+uT*.35)*fb(p*.12-uT*.05)*1.5)*.1*step(1.5,d);
-      c=mix(c,vec3(.95)*lit,clamp(fo,0.,1.)*.8);gl_FragColor=vec4(c,mix(.6,.97,smoothstep(0.,1.8,d))+fo*.3);}` });
-    const wg = new T.PlaneGeometry(1600, 1300); wg.rotateX(-PI / 2); water = new T.Mesh(wg, mats.water); water.position.set(W / 2, 0, H / 2); scene.add(water);
-    plane = new T.Plane(V3(0, 1, 0), 0);
+  const cam = { x: W / 2, y: H / 2, d: 90, shake: 0 }, opt = { px: 2, high: true }, R = Math.random, DAY = 300, ALT = { recon: 13, drone: 7, decoy: 7, cruise: 4.5, bomber: 16, fighter: 18, ball: 0, bomb: 0 };
+  let cv, g, p = 2, lv = 2, k = 8, vw = 1, vh = 1, cx = 0, cy = 0, lm, lg, T = 0, frameN = 0, nite = 0, key = '', kd = 0, kt = 0;
+  let chunks = [new Map(), new Map(), new Map()], trees = [], buck = [], occ = null, roads = [], rails = [], props = [], decals = [], sites = [], parts = [], fx = [], projs = [], ruins = [], cars = [], trains = [], lines = [], lineT = 0, V = new Map(), AV = new Map(), glow = {};
+  let own, og, ownIx, ownV = -1, ownT = 0, fog, fg, fogT = 0, lights = [], late = [];
+  const CH = 32, CX = Math.ceil(W / CH), CY = Math.ceil(H / CH), hcpu = () => innerHeight / (2 * cam.d * Math.tan((innerWidth < innerHeight ? 23 : 17) * PI / 180)), mix = (a, b, t) => a + (b - a) * t;
+  function init(c) {
+    cv = c; g = cv.getContext('2d', { alpha: false }); lm = Art.mk(8, 8); lg = lm.getContext('2d'); own = Art.mk(W * 2, H * 2); og = own.getContext('2d'); fog = Art.mk(GW, GH); fg = fog.getContext('2d'); Art.makeBooms();
+    for (const [n, r, gg, b] of [['warm', 255, 176, 92], ['fire', 255, 122, 44], ['white', 255, 240, 214], ['red', 255, 60, 40], ['blue', 130, 190, 255]]) { const q = Art.mk(64, 64), x = q.getContext('2d'), l = x.createRadialGradient(32, 32, 0, 32, 32, 32); for (let i = 0; i <= 8; i++) l.addColorStop(i / 8, `rgba(${r},${gg},${b},${Math.pow(1 - i / 8, 1.9)})`); x.fillStyle = l; x.fillRect(0, 0, 64, 64); glow[n] = q; }
   }
-  // материал техники и зданий: цвет страны, свечение огней, окна
-  function unitMat(win) {
-    const m = new T.MeshStandardMaterial({ vertexColors: !win, roughness: .72, metalness: .08 });
-    m.onBeforeCompile = s => {
-      Object.assign(s.uniforms, { uN: U.uN });
-      s.vertexShader = (win ? 'varying vec3 vP,vNn;varying vec2 vSd;\n' : 'attribute vec2 aF;varying float vG;\n') + s.vertexShader;
-      if (win) s.vertexShader = s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvec3 sc=vec3(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz),length(instanceMatrix[2].xyz));vP=position*sc;vNn=normal;vSd=instanceMatrix[3].xz;');
-      else s.vertexShader = s.vertexShader.replace('#include <color_vertex>', 'vColor=aF.x>.5?instanceColor:color;vG=aF.y;');
-      s.fragmentShader = 'uniform float uN;' + (win ? 'varying vec3 vP,vNn;varying vec2 vSd;' + NOISE + '\n' : 'varying float vG;\n') + s.fragmentShader;
-      s.fragmentShader = s.fragmentShader.replace('#include <emissivemap_fragment>', win ?
-        `float lum=dot(diffuseColor.rgb,vec3(.33));if(abs(vNn.y)<.5&&lum>.045){vec2 q=vec2(abs(vNn.x)>.5?vP.z:vP.x,vP.y)/vec2(.46,.55);vec2 i=floor(q),f=fract(q);float w=step(.2,f.x)*step(f.x,.8)*step(.28,f.y)*step(f.y,.82);diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.02,.035,.05),w*.75);
-         float on=step(.5,h21(i+floor(vSd*3.)+vNn.xz*9.));totalEmissiveRadiance+=w*on*uN*mix(vec3(1.35,.68,.2),vec3(.6,.75,.95),step(.85,h21(i*1.7+vSd)))*(.45+.6*h21(i+vSd));}else if(vNn.y>.5){vec2 q=vP.xz;float ed=step(.68,max(abs(q.x),abs(q.y)));diffuseColor.rgb*=mix(.62+.2*vn(q*3.+vSd),1.05,ed);vec2 k=floor(q/.42+vSd);if(ed<.5&&h21(k)>.8)diffuseColor.rgb=vec3(.42,.43,.44);}` :
-        'totalEmissiveRadiance+=vColor*vG*(.12+uN*2.2);');
-    }; return m;
+  // ---- вид ----
+  function view(dt) {
+    cam.d = clamp(cam.d, 38, Math.max(330, 0)); cam.x = clamp(cam.x, 0, W); cam.y = clamp(cam.y, 0, H);
+    if (Math.abs(kd - cam.d) > .01) { kt = .25; } else if ((kt -= dt) < 0) { const dpr = window.devicePixelRatio || 1, q = hcpu(), pp = q / k, s = Math.max(1, Math.round(pp * dpr)) / dpr, d = cam.d * pp / s; if (d > 38 && d < 330) cam.d = Math.abs(d - cam.d) < .02 ? d : cam.d + (d - cam.d) * Math.min(1, dt * 9); } kd = cam.d;
+    const q = hcpu(), min = [0, 1, 1.55, 2.5][opt.px]; lv = 2; while (lv > 0 && q / LEV[lv] < min) lv--; k = LEV[lv]; p = q / k;
+    const w = Math.ceil(innerWidth / p) + 1, h = Math.ceil(innerHeight / p) + 1; if (w !== vw || h !== vh) { cv.width = vw = w; cv.height = vh = h; const z = opt.high ? 4 : 6; lm.width = Math.ceil(w / z); lm.height = Math.ceil(h / z); } const sw = w * p + 'px', sh = h * p + 'px'; if (cv.style.width !== sw) { cv.style.width = sw; cv.style.height = sh; }
+    cx = Math.round(cam.x * k - innerWidth / 2 / p); cy = Math.round(cam.y * k - innerHeight / 2 / p); if (cam.shake > .05) { cx += Math.round((R() - .5) * cam.shake * 4); cy += Math.round((R() - .5) * cam.shake * 4); cam.shake *= Math.exp(-dt * 6); }
   }
-  function layer(n, add) {
-    const g = new T.InstancedBufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); g.setIndex([0, 1, 2, 0, 2, 3]);
-    const a = {}; for (const [k, s] of [['aP', 3], ['aC', 4], ['aS', 3], ['aD', 3]]) { a[k] = new T.InstancedBufferAttribute(new Float32Array(n * s), s); a[k].setUsage(T.DynamicDrawUsage); g.setAttribute(k, a[k]); }
-    const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), im = x.createImageData(64, 64);
-    for (let j = 0; j < 64; j++) for (let i = 0; i < 64; i++) { const u = (i - 31.5) / 32, v = (j - 31.5) / 32, r = Math.sqrt(u * u + v * v), q = add ? Math.pow(Math.max(0, 1 - r), 1.7) : clamp((1 - r) * 1.7 - (1 - fbm(i / 13, j / 13, 5)) * .75, 0, 1); im.data.set([255, 255, 255, q * 255], (j * 64 + i) * 4); } x.putImageData(im, 0, 0);
-    const m = new T.ShaderMaterial({ transparent: true, side: T.DoubleSide, depthWrite: false, blending: add ? T.AdditiveBlending : T.NormalBlending, uniforms: { m: { value: new T.CanvasTexture(c) }, uAmb: U.uAmb, uSunC: U.uSunC },
-      vertexShader: `attribute vec3 aP,aS,aD;attribute vec4 aC;varying vec4 c;varying vec2 q;void main(){c=aC;q=position.xy*.5+.5;vec4 p=viewMatrix*vec4(aP,1.);vec2 k=position.xy;
-        if(aS.z<-.5){p=viewMatrix*vec4(aP+vec3(k.x*aS.x,0.,k.y*aS.x),1.);}else if(aS.z>.001){vec2 d=(viewMatrix*vec4(aD,0.)).xy;d=normalize(d+vec2(1e-4,0.));p.xy+=d*k.x*aS.z+vec2(-d.y,d.x)*k.y*aS.x;}else{float s=sin(aS.y),o=cos(aS.y);p.xy+=vec2(k.x*o-k.y*s,k.x*s+k.y*o)*aS.x;}gl_Position=projectionMatrix*p;}`,
-      fragmentShader: `uniform sampler2D m;uniform vec3 uAmb,uSunC;varying vec4 c;varying vec2 q;void main(){float a=texture2D(m,q).a*c.a;if(a<.004)discard;gl_FragColor=vec4(${add ? 'c.rgb*a,a' : 'c.rgb*(uAmb*1.1+uSunC*.3*(.6+.5*q.y)),a'});}` });
-    const o = new T.Mesh(g, m); o.frustumCulled = false; o.renderOrder = add ? 3 : 2; scene.add(o); return { g, a, n };
-  }
+  const toWorld = (x, y) => ({ x: (cx + x / p) / k, y: (cy + y / p) / k }), toScreen = (x, y, up = 0, abs) => ({ x: (x * k - cx) * p, y: ((y - (abs === undefined ? up : abs) * SQ) * k - cy) * p, ok: true });
+  const X = x => Math.round(x * k) - cx, Y = (y, h = 0) => Math.round((y - h * SQ) * k) - cy, on = (x, y, m = 14) => { const a = x * k - cx, b = y * k - cy; return a > -m * k && b > -m * k && a < vw + m * k && b < vh + m * k; };
+  const spr = (e, x, y) => g.drawImage(e.c, e.x, e.y, e.w, e.h, x - e.ox, y - e.oy, e.w, e.h);
+  const hAt = (x, y) => { x = clamp(x, 0, W - 1.01); y = clamp(y, 0, H - 1.01); const i = x | 0, j = y | 0, a = x - i, b = y - j, o = j * W + i, h = M.h; return (h[o] * (1 - a) + h[o + 1] * a) * (1 - b) + (h[o + W] * (1 - a) + h[o + W + 1] * a) * b; }, wet = (x, y) => clsAt(x, y) === 0;
+  const seen = (x, y, tm) => tm < 0 || inMap(x, y) && S.vis[cellAt(x, y)] >> tm & 1;
 
   // ---- мир ----
   function newWorld() {
-    if (world !== M.key) { world = M.key; buildTerrain(); }
-    else { burn.clearRect(0, 0, 800, 480); burnTex.needsUpdate = true; }
-    parts = { smoke: [], fire: [] }; projs = []; recs.clear(); citySig = ''; ownT = 0; plantTrees(); paintGround(); visTex.image.data.fill(0);
+    parts = []; fx = []; projs = []; ruins = []; V.clear(); AV.clear(); decals = []; sites = []; lines = []; lineT = 0; ownV = -1; ownT = 0; fogT = 0; cam.shake = 0;
+    const id = M.key + '|' + S.gid + '|' + S.ents.filter(e => e.t === 'city').map(e => e.id + ':' + Math.round(e.x)).join(); key = id; chunks = [new Map(), new Map(), new Map()]; layout();
+    for (const e of S.ents) if (!TYPES[e.t].unit) addSite(e); for (let j = 0; j < CY; j++) for (let i = 0; i < CX; i++) chunk(0, i, j);
   }
-  function buildTerrain() {
-    const n = W * H; VH = new Float32Array(n); wood = new Float32Array(n); const s = M.seed;
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const v = M.h[y * W + x], i = y * W + x; wood[i] = fbm(x / 34 + 50, y / 34, s + 9);
-      if (v < SEA) VH[i] = Math.max(-6, -(SEA - v) * 30 - .12); else { const q = (v - SEA) / (ROCK - SEA); VH[i] = .22 + q * .8 + q * q * 2.4 + (noise(x / 7, y / 7, s + 3) - .5) * .9 * clamp(q * 5, 0, 1); if (v > ROCK) { const r = 1 - Math.abs(noise(x / 9, y / 9, s + 21) * 2 - 1); VH[i] += Math.pow((v - ROCK) * 12, 1.15) * (4 + r * 5); } }
-    }
-    const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), uv = new Float32Array(n * 2), idx = new Uint32Array((W - 1) * (H - 1) * 6);
-    for (let y = 0, k = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const i = y * W + x; pos.set([x, VH[i], y], i * 3); uv.set([x / W, y / H], i * 2); const dx = VH[y * W + Math.max(0, x - 1)] - VH[y * W + Math.min(W - 1, x + 1)], dz = VH[Math.max(0, y - 1) * W + x] - VH[Math.min(H - 1, y + 1) * W + x], l = Math.sqrt(dx * dx + dz * dz + 4); nor.set([dx / l, 2 / l, dz / l], i * 3);
-      if (x < W - 1 && y < H - 1) { idx.set([i, i + W, i + 1, i + 1, i + W, i + W + 1], k); k += 6; }
-    }
-    const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(pos, 3)); g.setAttribute('normal', new T.BufferAttribute(nor, 3)); g.setAttribute('uv', new T.BufferAttribute(uv, 2)); g.setIndex(new T.BufferAttribute(idx, 1));
-    const ht = new Uint8Array(n); for (let i = 0; i < n; i++) ht[i] = clamp((VH[i] + 6) / 8 * 255, 0, 255); const tx = new T.DataTexture(ht, W, H, T.RedFormat); tx.magFilter = tx.minFilter = T.LinearFilter; tx.unpackAlignment = 1; tx.needsUpdate = true; if (U.uH.value) U.uH.value.dispose(); U.uH.value = tx;
-    const wetFill = () => { for (let y = 0; y < 480; y++) for (let x = 0; x < 800; x++) mats.wet[y * 800 + x] = M.cls[(y >> 1) * W + (x >> 1)] === 0 ? 1 : 0; };
-    if (!ownTex) {
-      const mkT = (w, h) => { const t = new T.DataTexture(new Uint8Array(w * h * 4), w, h); t.magFilter = t.minFilter = T.LinearFilter; t.needsUpdate = true; return t; };
-      U.uOwn.value = ownTex = mkT(800, 480); U.uVis.value = visTex = mkT(GW, GH);
-      const c = document.createElement('canvas'); c.width = 800; c.height = 480; burn = c.getContext('2d'); U.uBurn.value = burnTex = new T.CanvasTexture(c); burnTex.flipY = false;
-      mats.wet = new Uint8Array(800 * 480); jit = new Uint16Array(800 * 480); for (let y = 0; y < 480; y++) for (let x = 0; x < 800; x++) jit[y * 800 + x] = cellAt(x / 2 + (noise(x / 8, y / 8, 5) - .5) * 8, y / 2 + (noise(x / 8, y / 8, 6) - .5) * 8);
-      const gc = document.createElement('canvas'); gc.width = W * 4; gc.height = H * 4; mats.gc = gc; const t = new T.CanvasTexture(gc); t.flipY = false; t.colorSpace = T.SRGBColorSpace; t.anisotropy = 4;
-      const m = mats.ter = new T.MeshStandardMaterial({ map: t, roughness: .95 });
-      m.onBeforeCompile = s => {
-        Object.assign(s.uniforms, U); s.vertexShader = 'varying vec3 vW;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position;');
-        s.fragmentShader = 'varying vec3 vW;uniform float uT,uN,uFog;uniform sampler2D uOwn,uVis,uBurn;' + NOISE + '\n' + s.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
-          vec3 c=diffuseColor.rgb;float n1=vn(vW.xz*3.1),n2=fb(vW.xz*.7);c*=.72+.34*n1*.6+.42*n2;
-          float sl=1.-normalize(vNormal*mat3(viewMatrix)).y;vec3 rock=mix(vec3(.17,.155,.14),vec3(.3,.28,.255),fb(vW.xz*1.4+vW.y));float hi=smoothstep(3.6,5.2,vW.y+n2);
-          c=mix(c,rock,clamp(hi+smoothstep(.22,.42,sl)*step(.6,vW.y),0.,1.));c=mix(c,vec3(.85,.89,.95),smoothstep(9.5,11.5,vW.y+n2*3.-sl*7.));
-          c=mix(c*.55,c,smoothstep(-.1,.4,vW.y));
-          float bu=texture2D(uBurn,vMapUv).a;c=mix(c,vec3(.035,.028,.025),bu*(.65+.35*n1));
-          vec4 ow=texture2D(uOwn,vMapUv);c=mix(c,ow.rgb*ow.rgb,ow.a*.8);
-          float cl=smoothstep(.48,.72,fb(vW.xz*.018+vec2(uT*.012,uT*.005)));c*=1.-cl*.38*(1.-uN);
-          float vi=mix(1.,texture2D(uVis,vMapUv).r,uFog);c=mix(vec3(dot(c,vec3(.3,.55,.15)))*.5,c,.45+.55*vi);diffuseColor.rgb=c;`)
-          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\nvec4 oe=texture2D(uOwn,vMapUv);totalEmissiveRadiance+=oe.rgb*oe.rgb*step(.5,oe.a)*(.12+.35*uN);');
-      };
-      terrainMesh = new T.Mesh(g, m); terrainMesh.receiveShadow = true; terrainMesh.castShadow = true; scene.add(terrainMesh); wetFill();
-    } else { terrainMesh.geometry.dispose(); terrainMesh.geometry = g; wetFill(); burn.clearRect(0, 0, 800, 480); burnTex.needsUpdate = true; }
+  const mark = (x, y, r, v) => { for (let j = Math.max(0, y - r | 0); j <= Math.min(H - 1, y + r); j++) for (let i = Math.max(0, x - r | 0); i <= Math.min(W - 1, x + r); i++) if (len(i - x, j - y) <= r) occ[j * W + i] = v; };
+  function smooth(l) { for (let n = 0; n < 2; n++) { const o = [l[0]]; for (let i = 0; i + 1 < l.length; i++) { const a = l[i], b = l[i + 1]; o.push({ x: a.x * .75 + b.x * .25, y: a.y * .75 + b.y * .25 }, { x: a.x * .25 + b.x * .75, y: a.y * .25 + b.y * .75 }); } o.push(l[l.length - 1]); l = o; } let s = 0; l[0].s = 0; for (let i = 1; i < l.length; i++) l[i].s = s += dist(l[i], l[i - 1]); return l; }
+  function layout() {
+    const cs = S.ents.filter(e => e.t === 'city'), sd = S.seed; occ = new Uint8Array(W * H); roads = []; rails = []; props = []; cars = []; trains = []; const ed = []; cs.forEach((a, i) => cs.forEach((b, j) => { if (j > i) ed.push([dist(a, b), a, b]); })); ed.sort((a, b) => a[0] - b[0]); const grp = new Map(cs.map(c => [c.id, c.id])), deg = {};
+    for (const [d, a, b] of ed) { const same = grp.get(a.id) === grp.get(b.id); if (same && (d > 80 || (deg[a.id] || 0) > 2 || (deg[b.id] || 0) > 2) || d > 170) continue; const f = findPath(a.x, a.y, b.x, b.y, false); if (!f || !f.length) continue; let l = [{ x: a.x, y: a.y }, ...f.map(q => ({ x: q.x, y: q.y })), { x: b.x, y: b.y }]; const s = smooth(l.filter((q, i) => i === 0 || i === l.length - 1 || i % 3 === 0 && dist(q, a) > 9 && dist(q, b) > 9)); if (s[s.length - 1].s > d * 1.8) continue; roads.push(s); deg[a.id] = (deg[a.id] || 0) + 1; deg[b.id] = (deg[b.id] || 0) + 1; if (!same) { const o = grp.get(b.id), n = grp.get(a.id); for (const [q, v] of grp) if (v === o) grp.set(q, n); } }
+    for (const [d, a, b] of ed) { if (rails.length > 3 || d < 40 || d > 110 || a.s !== b.s || rails.some(r => r.id === a.id || r.id === b.id)) continue; const nx = -(b.y - a.y) / d, ny = (b.x - a.x) / d, l = []; for (let i = 0; i <= 8; i++) { const q = i / 8, w = Math.sin(q * PI) * 9 + 7 * (1 - Math.abs(q * 2 - 1) * .3); l.push({ x: a.x + (b.x - a.x) * q + nx * w, y: a.y + (b.y - a.y) * q + ny * w }); } const s = smooth(l); s.id = a.id; if (s.some(q => !inMap(q.x, q.y) || clsAt(q.x, q.y) === 2)) continue; rails.push(s); }
+    for (const c of cs) mark(c.x, c.y, 14, 2); for (const l of [...roads, ...rails]) for (const q of l) mark(q.x, q.y, 2.6, 1);
+    // посёлки, ветряки, вышки
+    let made = 0; for (let i = 0; i < 400 && made < 20; i++) { const x = 12 + hash(i, 1, sd) * (W - 24), y = 12 + hash(i, 2, sd) * (H - 24); if (clsAt(x, y) !== 1 || cs.some(c => dist(c, { x, y }) < 26) || !ringAll(x, y, 8, 1) || props.some(q => len(q.x - x, q.y - y) < 24)) continue; const n = 5 + hash(i, 3, sd) * 6 | 0; let q = 0; for (let j = 0; j < 40 && q < n; j++) { const a = hash(i, j + 10, sd) * TAU, r = 1.5 + hash(i, j + 60, sd) * 8, X1 = x + Math.cos(a) * r, Y1 = y + Math.sin(a) * r * .8, o = occ[(Y1 | 0) * W + (X1 | 0)]; if (o || props.some(z => len(z.x - X1, z.y - Y1) < 3) || S.ents.some(e => dist(e, { x: X1, y: Y1 }) < (TYPES[e.t].r || 3) + 2)) continue; props.push({ x: X1, y: Y1, n: q === 1 ? 'church' : q === 2 ? 'barn' : ['house', 'house2', 'house3'][hash(j, i, 5) * 3 | 0], st: 0 }); mark(X1, Y1, 2, 3); q++; } made++; }
+    for (let i = 0, n = 0; i < 300 && n < 12; i++) { const x = 8 + hash(i, 5, sd) * (W - 16), y = 8 + hash(i, 6, sd) * (H - 16), h = hAt(x, y); if (clsAt(x, y) !== 1 || occ[(y | 0) * W + (x | 0)] || !(h > .74 || h < .53) || S.ents.some(e => dist(e, { x, y }) < (TYPES[e.t].r || 3) + 3)) continue; props.push({ x, y, n: n % 4 === 3 ? 'mast' : 'turb', st: 0, a: R() * 6 }); mark(x, y, 1.5, 3); n++; }
+    trees = []; buck = Array.from({ length: CX * CY }, () => []); for (let j = 0; j < H; j += 1.45) for (let i = 0; i < W; i += 1.55) { const x = i + (hash(i * 9 | 0, j * 9 | 0, sd) - .5) * 1.5, y = j + (hash(j * 9 | 0, i * 9 | 0, sd) - .5) * 1.5; if (!inMap(x, y) || clsAt(x, y) !== 1 || occ[(y | 0) * W + (x | 0)] || hAt(x, y) < SEA + .022) continue; const w = woods(x, y), q = hash(i * 7 | 0, j * 11 | 0, sd); if (w < .56 ? q > (w > .5 ? .09 : .012) : q > .9) continue; const t = { x, y, v: q * 97 % 4 | 0, k: fbm(x / 26, y / 26, sd + 3) + (q * 13 % 1 - .5) * .22 > .49 ? 'fir' : q * 31 % 1 > .93 ? 'aut' : 'oak', st: 0 }; trees.push(t); buck[(y / CH | 0) * CX + (x / CH | 0)].push(t); }
+    for (const r of roads) { const n = Math.min(9, r[r.length - 1].s / 11 | 0); for (let i = 0; i < n; i++) cars.push({ r, s: R() * r[r.length - 1].s, d: R() < .5 ? 1 : -1, v: 3.5 + R() * 2.5, n: 'car' + (R() * 4 | 0), off: 0 }); } for (const r of rails) trains.push({ r, s: 20, d: 1, off: 0, w: Array.from({ length: 5 }, () => 'wag' + (R() * 2 | 0)) });
   }
-  // спутниковая раскраска: поля, лес, дороги, кварталы
-  function paintGround() {
-    const k = 4, w = W * k, h = H * k, g = mats.gc.getContext('2d'), im = g.createImageData(w, h), d = im.data, cs = S.ents.filter(e => e.t === 'city'), s = M.seed;
-    const P = ['#cdb88a', '#5c7040', '#697a45', '#3f5535', '#a3935a', '#7d8f4c', '#b5a366', '#6c7743', '#85735a'].map(c => { const n = parseInt(c.slice(1), 16); return [n >> 16, n >> 8 & 255, n & 255]; });
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const i = y * W + x, i2 = y * W + Math.min(W - 1, x + 1), j2 = Math.min(H - 1, y + 1) * W + x, v0 = M.h[i], w0 = wood[i]; let near = 1e9, ci = 0; if (v0 > SEA) for (const c of cs) { const q = len(c.x - x, c.y - y); if (q < near) { near = q; ci = c.id; } }
-      const an = hash(ci, 3, s) * 3, ca = Math.cos(an), sa = Math.sin(an), farm = near < 26 + noise(x / 11, y / 11, s + 6) * 34;
-      for (let b = 0; b < k; b++) for (let a = 0; a < k; a++) {
-        const u = a / k, q = b / k, v = v0 + (M.h[i2] - v0) * u + (M.h[j2] - v0) * q, m = w0 + (wood[i2] - w0) * u + (wood[j2] - w0) * q, X = x * k + a, Y = y * k + b, r = hash(X, Y, 7); let c, f = .93 + r * .14;
-        if (v < SEA + .022) c = P[0]; else if (m > .56) c = P[3];
-        else if (farm) { const px = (X * ca + Y * sa) / 38, py = (-X * sa + Y * ca) / 23 + Math.floor(px) * .5, fx = px - Math.floor(px), fy = py - Math.floor(py), id = hash(Math.floor(px), Math.floor(py), s); c = P[2 + (id * 7 | 0)]; if (c === P[3]) c = P[1]; if (fx < .035 || fy < .055) { c = P[1]; f *= .72; } else f *= .93 + .1 * ((((id > .5 ? X * ca + Y * sa : Y * ca - X * sa) | 0) % 3) === 0 ? 0 : 1); }
-        else c = m > .5 ? P[1] : P[2];
-        const o = (Y * w + X) * 4; d[o] = c[0] * f; d[o + 1] = c[1] * f; d[o + 2] = c[2] * f; d[o + 3] = 255;
+  const woods = (x, y) => fbm(x / 34 + 50, y / 34, M.seed + 9), at = (l, s) => { let a = 0, b = l.length - 1; while (b - a > 1) { const m = a + b >> 1; l[m].s > s ? b = m : a = m; } const A = l[a], B = l[b], q = clamp((s - A.s) / (B.s - A.s || 1), 0, 1); return { x: A.x + (B.x - A.x) * q, y: A.y + (B.y - A.y) * q, a: Math.atan2(B.y - A.y, B.x - A.x) }; };
+  function addSite(e) { const r = TYPES[e.t].r || 4; if (e.t !== 'city') { const s = { f: 'site', r, v: e.id % 4, x: e.x, y: e.y }; sites.push(s); stamp(s); } const m = e.t === 'city' ? 13 : r + 1.2; for (const t of trees) if (!t.st && len(t.x - e.x, t.y - e.y) < m) t.st = 2; ruins = ruins.filter(q => len(q.x - e.x, q.y - e.y) > r + 1); props = props.filter(q => len(q.x - e.x, q.y - e.y) > r + 1); }
+  const pic = (d, K) => d.f === 'site' ? Art.site(d.r, d.v, K) : d.f === 'tree' ? Art.tree('dead', d.v, K) : Art.crater(d.r, d.v, K, d.f === 's');
+  function stamp(d) { for (let l = 0; l < 3; l++) { const K = LEV[l], S1 = CH * K; if (!chunks[l].size) continue; const e = pic(d, K), x = Math.round(d.x * K) - e.ox, y = Math.round(d.y * K) - e.oy; for (let j = Math.floor(y / S1); j <= Math.floor((y + e.h) / S1); j++) for (let i = Math.floor(x / S1); i <= Math.floor((x + e.w) / S1); i++) { const c = chunks[l].get(j * 100 + i); if (c) c.getContext('2d').drawImage(e.c, e.x, e.y, e.w, e.h, x - i * S1, y - j * S1, e.w, e.h); } } }
+  function decal(d) { decals.push(d); if (decals.length > 900) decals.shift(); stamp(d); }
+
+  // ---- земля: одна плитка 32×32 единицы ----
+  const FLD = [[176, 148, 78], [158, 136, 72], [104, 122, 54], [84, 108, 48], [112, 88, 60], [128, 104, 70], [120, 130, 62], [190, 162, 60]];
+  let mk1 = null;
+  function chunk(l, ci, cj) {
+    const id = cj * 100 + ci, got = chunks[l].get(id); if (got) return got; const K = LEV[l], N = CH * K, c = Art.mk(N, N), q = c.getContext('2d'), im = q.createImageData(N, N), D = im.data, ox = ci * CH, oy = cj * CH, { sn, wn, BAY } = Art, sd = M.seed;
+    // дороги, рельсы и улицы сначала линиями, потом в чистые пиксели
+    if (!mk1) mk1 = Art.mk(256, 256); const m = mk1.getContext('2d', { willReadFrequently: true }); m.setTransform(1, 0, 0, 1, 0, 0); m.clearRect(0, 0, 256, 256); m.setTransform(K, 0, 0, K, -ox * K, -oy * K); const near1 = (x, y, r) => x > ox - r && y > oy - r && x < ox + CH + r && y < oy + CH + r;
+    const line = (r, w, col, dash) => { m.beginPath(); r.forEach((z, i) => i ? m.lineTo(z.x, z.y) : m.moveTo(z.x, z.y)); m.lineWidth = w; m.strokeStyle = col; m.setLineDash(dash || []); m.stroke(); }; m.lineCap = 'butt'; m.lineJoin = 'round';
+    for (const e of S.ents) if (e.t === 'city' && near1(e.x, e.y, 16)) { const cg = m.createRadialGradient(e.x, e.y, 0, e.x, e.y, 13); m.fillStyle = '#7d786c'; m.beginPath(); for (let i = 0; i < 40; i++) { const a = i / 40 * TAU, r = 11 + noise(i % 40 * .4, e.id, 3) * 2.6; m.lineTo(e.x + Math.cos(a) * r, e.y + Math.sin(a) * r); } m.fill(); for (let i = -3; i <= 4; i++) { const o = (i - .5) * 4.1, h = Math.sqrt(Math.max(0, 150 - o * o)); m.fillStyle = '#4b4b4e'; m.fillRect(e.x + o - .5, e.y - h, 1, h * 2); m.fillRect(e.x - h, e.y + o - .5 + .9, h * 2, 1); } }
+    for (const r of roads) line(r, 2, '#8a7c62'); for (const r of roads) line(r, 1.35, '#57565a'); if (K > 2) for (const r of roads) line(r, .16, '#c9c4ae', [1, 1.2]);
+    for (const r of rails) { for (let i = 0; i + 1 < r.length; i++) if (wet((r[i].x + r[i + 1].x) / 2, (r[i].y + r[i + 1].y) / 2)) line([r[i], r[i + 1]], 2.2, '#9a958a'); line(r, 1.6, '#7b7164'); line(r, 1.2, '#4c3c30', [.28, .3]); if (K > 2) { line(r, .75, '#a5a7a8'); line(r, .45, '#5f564b'); } }
+    m.setTransform(1, 0, 0, 1, 0, 0); const Q = m.getImageData(0, 0, N, N).data, mh = M.h;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const gx = ci * N + x, gy = cj * N + y, wx = ox + (x + .5) / K, wy = oy + (y + .5) / K, n1 = sn(wx * 5.1 | 0, wy * 5.1 | 0), n2 = sn(wx * 23 + 80 | 0, wy * 23 + 9 | 0), w0 = wn(gx, gy), b = BAY[(y & 3) * 4 + (x & 3)], o4 = (y * N + x) * 4;
+      let hx = wx + (n2 - .5) * 1.7, hy = wy + (sn(wx * 23 + 180 | 0, wy * 23 + 99 | 0) - .5) * 1.7; hx = hx < 0 ? 0 : hx > W - 2.01 ? W - 2.01 : hx; hy = hy < 0 ? 0 : hy > H - 2.01 ? H - 2.01 : hy; const ix = hx | 0, iy = hy | 0, fx1 = hx - ix, fy1 = hy - iy, o = iy * W + ix, h0 = mh[o], h1 = mh[o + 1], h2 = mh[o + W], h3 = mh[o + W + 1], h = (h0 * (1 - fx1) + h1 * fx1) * (1 - fy1) + (h2 * (1 - fx1) + h3 * fx1) * fy1, sx = (h1 - h0) * (1 - fy1) + (h3 - h2) * fy1, sy = (h2 - h0) * (1 - fx1) + (h3 - h1) * fx1; let r, G, B, l = 1;
+      const mo = o4; if (Q[mo + 3] > 110) { r = Q[mo]; G = Q[mo + 1]; B = Q[mo + 2]; l = .9 + n2 * .2 + (w0 - .5) * .08; }
+      else if (h < SEA) { const d = (SEA - h) / .16, t = d > 1 ? 1 : d; if (h > SEA - .006) { r = 196; G = 208; B = 200; } else if (t < .16) { r = 92; G = 146; B = 140; } else { const v = clamp((t - .16) / .84 + (b - .5) * .14, 0, 1); r = 58 - 38 * v; G = 118 - 56 * v; B = 130 - 40 * v; } l = .94 + (n1 - .5) * .2 + (((wy * 3 + n2 * 5) | 0) % 5 === 0 ? .035 : 0); }
+      else if (h < SEA + .02) { r = 190; G = 172; B = 128; if (h < SEA + .006) l = .8; l *= .95 + (w0 - .5) * .12; }
+      else if (h > ROCK - .012 + (n1 - .5) * .03) { const t = h > .955 + (n2 - .5) * .06 ? 1 : 0; r = t ? 222 : 118; G = t ? 226 : 112; B = t ? 232 : 104; const st = ((h * 90 + n2 * 3) | 0) % 3; l = (t ? 1 : .86 + st * .08) * (1 + (n2 - .5) * .35); l += clamp(-sx * 14 + sy * 8, -.42, .4); }
+      else {
+        const wd = woods0(wx, wy); if (wd > .55) { r = 52; G = 66; B = 38; l = .85 + n2 * .35 + (w0 - .5) * .12; }
+        else {
+          const rg = hash((wx + n1 * 14) / 62 | 0, (wy + n1 * 14) / 62 | 0, sd), an = rg * 1.5 - .75, u = wx * Math.cos(an) + wy * Math.sin(an) + 500, v = -wx * Math.sin(an) + wy * Math.cos(an) + 500, pu = u / 13 | 0, vo = v + hash(pu, 3, sd) * 9, pv = vo / 8.5 | 0, ph = hash(pu, pv, sd + 1), eu = u - pu * 13, ev = vo - pv * 8.5;
+          if (fbmL(wx, wy) > .47 && h < .72 && ph < .86) { const f = FLD[ph / .86 * 8 | 0]; r = f[0]; G = f[1]; B = f[2]; const row = K > 2 ? ((ph > .43 ? u : v) * (K > 4 ? 4 : 2) | 0) % 3 : 1; l = .93 + row * .055 + (n1 - .5) * .22 + (w0 - .5) * .07; if (eu < .3 || ev < .3) { r = 78; G = 88; B = 48; l = .85 + w0 * .25; } else if (eu > 6.4 && eu < 6.6 && ph > .5) l *= .86; }
+          else { const t = clamp((h - .55) * 2.4 + (n1 - .5) * .7, 0, 1); r = 92 + 34 * t; G = 114 + 2 * t; B = 54 + 18 * t; l = .84 + n1 * .28 + (w0 > .93 ? .14 : w0 < .07 ? -.12 : 0) + (n2 - .5) * .16; }
+        } l += clamp(-sx * 11 + sy * 6, -.25, .25);
       }
+      const dz = (b - .5) * 9; D[o4] = r * l + dz; D[o4 + 1] = G * l + dz; D[o4 + 2] = B * l + dz; D[o4 + 3] = 255;
     }
-    g.putImageData(im, 0, 0); g.lineCap = g.lineJoin = 'round';
-    // дороги между ближайшими городами
-    const done = new Set(); for (const c of cs) for (const e of cs.filter(q => q !== c).sort((a, b) => dist(a, c) - dist(b, c)).slice(0, 2)) { const id = Math.min(c.id, e.id) + '-' + Math.max(c.id, e.id); if (done.has(id)) continue; done.add(id); const p = findPath(c.x, c.y, e.x, e.y, 0); if (!p) continue; const l = [c, ...p.filter((_, i) => i % 2), e];
-      for (const [lw, col] of [[5.5, '#5b5340'], [3.4, '#8d8576']]) { g.strokeStyle = col; g.lineWidth = lw; g.beginPath(); g.moveTo(c.x * k, c.y * k); for (let i = 1; i < l.length - 1; i++) g.quadraticCurveTo(l[i].x * k, l[i].y * k, (l[i].x + l[i + 1].x) / 2 * k, (l[i].y + l[i + 1].y) / 2 * k); g.lineTo(e.x * k, e.y * k); g.stroke(); } }
-    for (const c of cs) { const a = cityAng(c); g.save(); g.translate(c.x * k, c.y * k); const q = g.createRadialGradient(0, 0, 10, 0, 0, 58); q.addColorStop(0, '#77726aee'); q.addColorStop(.7, '#7d7768bb'); q.addColorStop(1, '#7d776800'); g.fillStyle = q; g.fillRect(-60, -60, 120, 120); g.rotate(a); g.strokeStyle = '#4b4a49'; for (let i = -2; i <= 2; i++) { g.lineWidth = i ? 3 : 5; const l = Math.sqrt(1 - i * i / 9) * 50; g.beginPath(); g.moveTo(i * STREET * k, -l); g.lineTo(i * STREET * k, l); g.moveTo(-l, i * STREET * k); g.lineTo(l, i * STREET * k); g.stroke(); } g.restore(); }
-    mats.ter.map.needsUpdate = true;
+    q.putImageData(im, 0, 0); const dr = (e, x, y) => q.drawImage(e.c, e.x, e.y, e.w, e.h, Math.round(x * K) - e.ox - ci * N, Math.round(y * K) - e.oy - cj * N, e.w, e.h); for (const d of sites) if (near1(d.x, d.y, 16)) dr(pic(d, K), d.x, d.y);
+    const ts = []; for (let j = cj - 1; j <= cj + 1; j++) for (let i = ci - 1; i <= ci + 1; i++) if (i >= 0 && j >= 0 && i < CX && j < CY) for (const t of buck[j * CX + i]) if (!t.st && near1(t.x, t.y, 5)) ts.push(t); ts.sort((a, b) => a.y - b.y); for (const t of ts) { const e = Art.tree(t.k, t.v, K); dr(e.sh, t.x, t.y); } for (const t of ts) dr(Art.tree(t.k, t.v, K), t.x, t.y); for (const d of decals) if (near1(d.x, d.y, 16)) dr(pic(d, K), d.x, d.y);
+    chunks[l].set(id, c); return c;
   }
-  const STREET = 5.4, cityAng = c => hash(c.x, c.y, 11) * 1.5;
-  function plantTrees() {
-    for (const t of trees) { scene.remove(t.m); t.m.dispose(); } trees = []; const step = opt.high ? 1.5 : 2.6, bin = {}, cs = S.ents.filter(e => !TYPES[e.t].unit);
-    for (let y = 2; y < H - 2; y += step) for (let x = 2; x < W - 2; x += step) {
-      const a = hash(x * 10 | 0, y * 10 | 0, 1), b = hash(x * 10 | 0, y * 10 | 0, 2), px = x + a * step, py = y + b * step, i = (py | 0) * W + (px | 0), v = M.h[i], w = wood[i]; if (v < SEA + .03 || v > ROCK + .07) continue; if (!(w > .565 || (w > .47 && a > .93) || b > .994)) continue;
-      if (cs.some(c => len(c.x - px, c.y - py) < TYPES[c.t].r * .85 + 1)) continue;
-      const fir = v > .74 || w > .66 ? 1 : a > .55 ? 1 : 0, key = fir + '_' + (px / 100 | 0) + '_' + (py / 80 | 0); (bin[key] = bin[key] || []).push([px, py, .6 + b * .55, a]);
-    }
-    const o = new T.Object3D(), c = new T.Color();
-    for (const key in bin) { const l = bin[key], fir = key[0] === '1', m = new T.InstancedMesh(window.MODELS_GEO[fir ? 'fir' : 'oak'], mats.unit, l.length); l.forEach(([x, y, z, a], i) => { o.position.set(x, hAt(x, y), y); o.rotation.y = a * 9; o.scale.set(z, z * (.9 + a * .5), z); o.updateMatrix(); m.setMatrixAt(i, o.matrix); m.setColorAt(i, fir ? c.setHSL(.33 + a * .06, .3, .1 + a * .07) : c.setHSL(.2 + a * .1, .36, .13 + a * .1)); }); m.castShadow = opt.high; m.receiveShadow = true; m.computeBoundingSphere(); scene.add(m); trees.push({ m, l }); }
-  }
-  // площадка под здание: ровняем рельеф только на картинке
-  let flat = false;
-  function flatten(x, y, r) {
-    const h = Math.max(.3, hAt(x, y)), p = terrainMesh.geometry.attributes.position.array, n = terrainMesh.geometry.attributes.normal.array, q = Math.ceil(r + 5);
-    for (let j = Math.max(1, y - q | 0); j < Math.min(H - 1, y + q); j++) for (let i = Math.max(1, x - q | 0); i < Math.min(W - 1, x + q); i++) { const o = j * W + i, k = clamp((r + 4 - len(i - x, j - y)) / 4, 0, 1); if (!k || M.cls[o] === 0 && k < .9) continue; VH[o] += (h - VH[o]) * k * k * (3 - 2 * k); p[o * 3 + 1] = VH[o]; }
-    for (let j = Math.max(1, y - q | 0); j < Math.min(H - 1, y + q); j++) for (let i = Math.max(1, x - q | 0); i < Math.min(W - 1, x + q); i++) { const o = j * W + i, a = VH[o - 1] - VH[o + 1], b = VH[o - W] - VH[o + W], l = Math.sqrt(a * a + b * b + 4); n[o * 3] = a / l; n[o * 3 + 1] = 2 / l; n[o * 3 + 2] = b / l; } flat = true;
-  }
-  function clearTrees(x, y, r, burnt) {
-    const o = new T.Matrix4(), c = new T.Color(); for (const t of trees) { let hit = false, col = false; for (let i = 0; i < t.l.length; i++) { const q = t.l[i], d = len(q[0] - x, q[1] - y); if (d > r || q[4]) continue; if (burnt && d > r * .4) { t.m.setColorAt(i, c.set('#17130f')); col = true; } else { t.m.setMatrixAt(i, o.makeScale(0, 0, 0)); q[4] = 1; hit = true; } } if (hit) t.m.instanceMatrix.needsUpdate = true; if (col) t.m.instanceColor.needsUpdate = true; }
-  }
-  const layouts = {};
-  function layout(e) {
-    const key = M.key + e.x + ',' + e.y; if (layouts[key]) return layouts[key]; const l = [], a = cityAng(e), ca = Math.cos(a), sa = Math.sin(a);
-    for (let j = -3; j < 3; j++) for (let i = -3; i < 3; i++) for (const [u, v] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const n = l.length + i * 31 + j * 17 + u * 3 + v, r = hash(n, e.x, 5), r2 = hash(n, e.y, 6), X = (i + .5) * STREET + u * 1.15, Y = (j + .5) * STREET + v * 1.15, d = len(X, Y); if (d > 14.5) continue; const x = e.x + X * ca - Y * sa, y = e.y + X * sa + Y * ca; if (clsAt(x, y) !== 1) continue;
-      const need = d < 7 ? 1 : d < 10.5 ? 2 : d < 12.8 ? 3 : 4, tall = d < 8.5 && r > .18; l.push({ x, y, a, d, need, r, r2, tall, h: tall ? (1.6 + r2 * 3.6) * (1.55 - d / 11) : .9 + r2 * .5, w: 1.6 + r * .5, z: 1.6 + r2 * .5 });
-    }
-    return layouts[key] = l;
-  }
-  function cities() {
-    const cs = S.ents.filter(e => e.t === 'city'), sig = cs.map(e => e.id + '.' + e.lvl + '.' + Math.ceil(e.hp / maxHp(e) * 14)).join(); if (sig === citySig) return; citySig = sig;
-    if (!blocks) { blocks = new T.InstancedMesh((() => { const g = new T.BoxGeometry(1, 1, 1); g.translate(0, .5, 0); return g; })(), mats.block, 1400); houses = new T.InstancedMesh(window.MODELS_GEO.house, mats.unit, 1400); for (const m of [blocks, houses]) { m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.setColorAt(0, new T.Color()); scene.add(m); } }
-    let nb = 0, nh = 0; const o = new T.Object3D(), c = new T.Color();
-    for (const e of cs) { const hp = e.hp / maxHp(e); for (const b of layout(e)) { if (b.need > e.lvl + 1) continue; const ruin = b.r2 * .5 + b.r * .5 > hp * 1.15 + .12, m = b.tall ? blocks : houses, i = b.tall ? nb++ : nh++; if (i >= 1400) continue;
-      o.position.set(b.x, hAt(b.x, b.y) - .15, b.y); o.rotation.set(ruin ? (b.r - .5) * .16 : 0, -b.a, ruin ? (b.r2 - .5) * .2 : 0); const hh = b.h * (1 + (e.lvl - 1) * .12) * (ruin ? .4 : 1); o.scale.set(b.w, b.tall ? hh : hh * 1.25, b.z); o.updateMatrix(); m.setMatrixAt(i, o.matrix);
-      m.setColorAt(i, ruin ? c.set('#2a2624').multiplyScalar(.7) : b.tall ? c.set(['#b7ada0', '#9fa5aa', '#c2b59d', '#8f8a86', '#a98f7d'][b.r * 5 | 0]) : c.set(['#8f4a34', '#7a4334', '#6c6a68', '#9a5a3c'][b.r * 4 | 0])); } }
-    blocks.count = Math.min(nb, 1400); houses.count = Math.min(nh, 1400); for (const m of [blocks, houses]) { m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; }
-  }
+  // крупный шум считаем по сетке 1 единица, иначе плитки пекутся долго
+  let wg = null, fgd = null, wk = ''; const grid = (a, x, y) => { x = clamp(x, 0, W - 1.01); y = clamp(y, 0, H - 1.01); const i = x | 0, j = y | 0, u = x - i, v = y - j, o = j * W + i; return (a[o] * (1 - u) + a[o + 1] * u) * (1 - v) + (a[o + W] * (1 - u) + a[o + W + 1] * u) * v; };
+  function grids() { if (wk === M.key) return; wk = M.key; wg = new Float32Array(W * H); fgd = new Float32Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { wg[y * W + x] = woods(x, y); fgd[y * W + x] = noise(x / 44, y / 44, M.seed + 21) * .65 + noise(x / 15, y / 15, M.seed + 22) * .35; } }
+  const woods0 = (x, y) => { grids(); return grid(wg, x, y); }, fbmL = (x, y) => grid(fgd, x, y);
 
   // ---- частицы ----
-  const smoke = (x, y, z, s, l, o = {}) => { if (parts.smoke.length < 1590) parts.smoke.push(Object.assign({ x, y, z, s, l, t: 0, vx: .8, vy: 1.5, vz: .3, g: 1.6, a: .55, r: .2, gr: .19, b: .18, rot: R() * 6, vr: R() - .5 }, o)); };
-  const fire = (x, y, z, s, l, r, g, b, o = {}) => { if (parts.fire.length < 1790) parts.fire.push(Object.assign({ x, y, z, s, l, t: 0, vx: 0, vy: 0, vz: 0, g: 0, a: 1, r, gr: g, b, rot: 0, vr: 0 }, o)); };
-  const spark = (x, y, z, v, l, o = {}) => { const a = R() * 6.28, e = R() * 1.4; fire(x, y, z, .09, l, 3, 1.5, .5, Object.assign({ vx: Math.cos(a) * Math.cos(e) * v, vy: Math.sin(e) * v, vz: Math.sin(a) * Math.cos(e) * v, fall: 14, st: .035 }, o)); };
-  function light(x, y, z, i, l) { const p = lights.reduce((a, b) => a.userData.t / a.userData.l > b.userData.t / b.userData.l ? a : b); p.position.set(x, y, z); p.userData = { t: 0, l, i }; }
-  function explode(x, z, r, alt = 0) {
-    const y = gnd(x, z) + alt, n = opt.high ? 1 : .6;
-    fire(x, y + 1, z, r * .8, .12, 2.2, 1.6, .9); fire(x, y + .6, z, r * 2.4, .45, .5, .22, .07, { st: -1 });
-    for (let i = 0; i < 9 + r * 1.6 * n; i++) { const a = R() * 6.28, d = R() * r * .45, v = r * (.5 + R()); fire(x + Math.cos(a) * d, y + R() * r * .3, z + Math.sin(a) * d, r * (.18 + R() * .2), .35 + R() * .55, .95, .42, .1, { vx: Math.cos(a) * v, vz: Math.sin(a) * v, vy: r * (.4 + R() * .9), g: 1.2, drag: 2.5, cool: 1 }); }
-    for (let i = 0; i < (10 + r * 2) * n; i++) spark(x, y + .5, z, r * (1.5 + R() * 3), .4 + R() * .8);
-    for (let i = 0; i < (4 + r * 1.3) * n; i++) { const a = R() * 6.28, d = R() * r * .4, k = .1 + R() * .14; smoke(x + Math.cos(a) * d, y + R() * r * .4, z + Math.sin(a) * d, r * (.3 + R() * .3), 2.2 + R() * 3.4, { vy: 1 + R() * r * .32, vx: Math.cos(a) * r * .22 + 1, vz: Math.sin(a) * r * .22, r: k, gr: k * .92, b: k * .88, a: .9, drag: .5 }); }
-    if (!alt && r > 5) { for (let i = 0; i < 12 * n; i++) { const a = i / 12 / n * 6.28; smoke(x, y + .4, z, r * .22, .9 + R() * .5, { vx: Math.cos(a) * r * 1.7, vz: Math.sin(a) * r * 1.7, vy: .3, drag: 2.4, r: .4, gr: .34, b: .26, a: .4 }); } const m = rings.find(q => !q.visible); if (m) { m.visible = true; m.position.set(x, y + .5, z); m.userData = { t: 0, r: r * 1.7 }; } scorch(x, z, r); clearTrees(x, z, r * .9, true); }
-    if (r > 3) light(x, y + r * .7, z, r * 15, .25 + r * .035); const dc = len(x - cam.x, z - cam.y); if (r > 5 && !alt) cam.shake = Math.min(1.6, cam.shake + r * .07 * clamp(1 - dc / (cam.d * .9), 0, 1));
+  const smoke = (x, y, h, s, life, o) => { if (parts.length < (opt.high ? 750 : 320)) parts.push(Object.assign({ f: 0, x, y, h, s, t: 0, l: life, vx: 1 + R() * .6, vy: 0, vh: 2, v: R() * 3 | 0, sh: 0, a: .85 }, o)); };
+  const spark = (x, y, h, sp, life, o) => { if (parts.length > (opt.high ? 850 : 380)) return; const a = R() * TAU, q = sp * (.3 + R() * .7); parts.push(Object.assign({ f: 1, x, y, h, t: 0, l: life * (.5 + R() * .6), vx: Math.cos(a) * q, vy: Math.sin(a) * q * .7, vh: sp * (.3 + R() * .8), gr: 16, c: ['#fff2c0', '#ffc552', '#ff8a2c'][R() * 3 | 0], z: 1 }, o)); };
+  const DEB = ['#8f8a80', '#5e5a54', '#7c4c3c', '#3a3633', '#a89f8d'];
+  function blast(x, y, r, h = 0, delay = 0) { const rp = r * k, s = rp > 30 ? 2 : rp > 14 ? 1 : 0; fx.push({ x, y, h, r, s, v: R() * 2 | 0, t: -delay, l: .75 + s * .4 + r * .05 }); }
+  function boom(x, y, r, h = 0) {
+    const w = h < .5 && wet(x, y), q = clamp(1.2 - len(x - cam.x, y - cam.y) / (cam.d * .9), 0, 1), hi = opt.high ? 1 : .5; cam.shake = Math.min(2.4, cam.shake + r * .085 * q);
+    if (w) { for (let i = 0; i < r * 2 * hi; i++) smoke(x + (R() - .5) * r * .35, y, R(), .5 + r * .05, .7 + R() * .7, { sh: 2, vh: r * (.7 + R() * 1.1), gr: 14, vx: (R() - .5) * 4, a: .9 }); fx.push({ x, y, r, t: 0, l: .8, ring: 1 }); if (r > 6) blast(x, y, r * .3, 1); return; }
+    const main = r * .42; blast(x, y, main, h); if (r > 8) for (let i = 0; i < 2 + r * .22 * hi; i++) { const a = R() * TAU, d = R() * r * .55; blast(x + Math.cos(a) * d, y + Math.sin(a) * d * .75, main * (.35 + R() * .4), h, .05 + R() * .45); }
+    fx.push({ x, y, h, r, t: 0, l: .16 + r * .006, flash: 1 }); if (h < .5 && r > 4) fx.push({ x, y, r, t: 0, l: .42, shock: 1 });
+    for (let i = 0; i < (5 + r * 1.5) * hi; i++) spark(x, y, h + .5, 8 + r * .9, .9); if (h > .5) return;
+    for (let i = 0; i < (3 + r) * hi; i++) spark(x + (R() - .5) * r * .4, y + (R() - .5) * r * .3, .5, 6 + r * .75, 1.5, { c: DEB[R() * 5 | 0], z: 1 + (R() < .4) + (R() < .15), deb: 1, tr: R() < .2 && r > 6 });
+    for (let i = 0; i < r * 1.3 * hi; i++) { const a = i / (r * 1.3 * hi) * TAU; smoke(x + Math.cos(a) * r * .25, y + Math.sin(a) * r * .2, .2, .7 + r * .035, .9 + R() * .7, { sh: 3, vx: Math.cos(a) * r * .9, vy: Math.sin(a) * r * .65, vh: .5, dr: 2.6, a: .65 }); }
+    for (let i = 0; i < r * .8 * hi; i++) smoke(x + (R() - .5) * r * .4, y + (R() - .5) * r * .3, 1 + R() * 2, 1.1 + r * .05, 2.4 + R() * 3, { sh: R() < .7 ? 0 : 1, vh: 2.4 + R() * 2.4, t: -R() * 1.4 }); if (r > 5) fx.push({ x, y, r: r * .3, t: 0, l: 5 + r * .7, burn: 1 });
+    const cr = [1.2, 2.2, 3.5, 5].reduce((a, b) => Math.abs(b - r * .32) < Math.abs(a - r * .32) ? b : a); decal({ f: 'c', r: cr, v: R() * 3 | 0, x, y }); const br = r * .62; for (let j = Math.max(0, (y - br) / CH | 0); j <= Math.min(CY - 1, (y + br) / CH | 0); j++) for (let i = Math.max(0, (x - br) / CH | 0); i <= Math.min(CX - 1, (x + br) / CH | 0); i++) for (const t of buck[j * CX + i]) if (!t.st && len(t.x - x, t.y - y) < br) { t.st = 1; decal({ f: 's', r: 1.5, v: t.v % 3, x: t.x, y: t.y - .6 }); decal({ f: 'tree', v: t.v % 3, x: t.x, y: t.y }); if (R() < .25) fx.push({ x: t.x, y: t.y, r: .8, t: 0, l: 4 + R() * 9, burn: 1 }); }
+    for (const q1 of props) if (q1.st < 2 && len(q1.x - x, q1.y - y) < r * .6 + 1) { q1.st = len(q1.x - x, q1.y - y) < r * .35 + 1 ? 2 : q1.st + 1; dust(q1.x, q1.y, 1.4); fx.push({ x: q1.x, y: q1.y, r: 1, t: 0, l: 14, burn: 1 }); }
+    for (const c of cars) if (!c.off && c.p && len(c.p.x - x, c.p.y - y) < r * .5 + .8) { c.off = 25 + R() * 20; ruins.push({ x: c.p.x, y: c.p.y, n: c.n, a: R() * 16 | 0, d: .35 }); fx.push({ x: c.p.x, y: c.p.y, r: .8, t: 0, l: 9, burn: 1 }); }
+    for (const c of trains) if (!c.off && c.ps && c.ps.some(z => len(z.x - x, z.y - y) < r * .5 + 1)) { c.off = 70; c.ps.forEach((z, i) => { ruins.push({ x: z.x + (R() - .5) * 2, y: z.y + (R() - .5) * 2, n: z.n, a: (dir(z.a) + (R() * 5 | 0) - 2) & 15, d: .3 }); blast(z.x, z.y, 2, 0, i * .16); }); fx.push({ x, y, r: 2.4, t: 0, l: 20, burn: 1 }); }
+    for (const e of S.ents) if (e.t === 'city' && len(e.x - x, e.y - y) < 14 + r * .5) { const v = V.get(e.id); if (v && v.b) v.hits.push({ x: x - e.x, y: y - e.y, r: r * .5 + 1.2 }); }
   }
-  function scorch(x, y, r) { const q = burn.createRadialGradient(x * 2, y * 2, 0, x * 2, y * 2, r * 1.5); q.addColorStop(0, 'rgba(0,0,0,.85)'); q.addColorStop(.5, 'rgba(0,0,0,.5)'); q.addColorStop(1, 'rgba(0,0,0,0)'); burn.fillStyle = q; burn.fillRect(x * 2 - r * 2, y * 2 - r * 2, r * 4, r * 4); for (let i = 0; i < r * 2; i++) { const a = R() * 6.3, d = r * (1 + R() * 1.4); burn.fillStyle = 'rgba(0,0,0,.35)'; burn.fillRect(x * 2 + Math.cos(a) * d, y * 2 + Math.sin(a) * d, 1.5, 1.5); } burnDirty = 1; }
+  const dust = (x, y, s) => { for (let i = 0; i < 7 * s * (opt.high ? 1 : .5); i++) { const a = R() * TAU; smoke(x + Math.cos(a) * s * .7, y + Math.sin(a) * s * .5, .3 + R(), .8 * s, 1.3 + R() * 1.4, { sh: 3, vx: Math.cos(a) * 3 * s, vy: Math.sin(a) * 2 * s, vh: 1.2, dr: 1.6, a: .8 }); } for (let i = 0; i < 6 * s; i++) spark(x, y, 1.5, 6, 1, { c: DEB[R() * 5 | 0], z: 1 + (R() < .4), deb: 1 }); };
+  const dir = a => Math.round(a / TAU * 16) & 15, turn = (a, b, m) => { let d = b - a; d -= Math.round(d / TAU) * TAU; return a + clamp(d, -m, m); };
 
-  // высота полёта
-  const ALT = { recon: 13, drone: 7, decoy: 7.5, cruise: 5, bomber: 19, fighter: 16, bomb: 19 };
+  // ---- город: набор домов, каждый живёт своей судьбой ----
+  function cityPlan(e) {
+    const b = [], r = (i, j) => hash(e.id * 31 + i, j, S.seed); for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) { const x = i * 4.1 + (r(i + 9, j + 40) - .5) * .7, y = j * 4.1 + .9 + (r(i + 9, j + 70) - .5) * .7, d = len(x, y), n = (j + 3) * 7 + i + 3; if (d > 12.4 || !i && !j && e.cap) continue; if (!inMap(e.x + x, e.y + y) || wet(e.x + x, e.y + y)) continue; if (d < 6.2) b.push({ x, y, n: 'block' + [2, 4, 2, 0, 3, 4][r(n, 1) * 6 | 0] }); else if (d < 9.4) b.push({ x, y, n: 'block' + [0, 1, 3, 5, 4, 1][r(n, 1) * 6 | 0] }); else for (const s of [-1, 1]) if (r(n, 5 + s) > .12) b.push({ x: x + s * .95, y: y + (r(n, 8 + s) - .5), n: ['house', 'house2', 'house3'][r(n, 2 + s) * 3 | 0] }); }
+    b.forEach((q, i) => { q.st = 0; q.c = 0; q.o = r(i, 9); q.v = r(i, 10) * 4 | 0; q.fire = 0; }); b.sort((a, c) => a.y - c.y); return b;
+  }
+  const hit = (e, q) => { q.st++; q.c = q.st === 2 ? 1 : 0; dust(e.x + q.x, e.y + q.y, q.n[0] === 'b' ? 1.6 : 1); q.fire = 8 + R() * 16; };
+  function cityTick(e, v, dt) {
+    const B = v.b, need = Math.floor((1 - e.hp / maxHp(e)) * B.length * 2 * .92); let have = 0; for (const q of B) { have += q.st; if (q.c > 0) q.c -= dt * 1.15; if (q.fire > 0) q.fire -= dt; }
+    for (const h of v.hits) for (const q of B) if (q.st < 2 && have < need + 3 && len(q.x - h.x, q.y - h.y) < h.r) { hit(e, q); have++; } v.hits = [];
+    if ((v.w -= dt) < 0) { v.w = .16; if (have < need) { const l = B.filter(q => q.st < 2).sort((a, b) => b.st - a.st || a.o - b.o)[0]; if (l) hit(e, l); } else if (have > need + 3) { v.w = .9; const l = B.filter(q => q.st > 0).sort((a, b) => a.st - b.st)[0]; if (l) { l.st--; l.fire = 0; } } }
+  }
+
+  // ---- кадр ----
+  const list = [], add = (y, f) => list.push({ y, f }), light = (x, y, r, a, c) => { if (nite > .03 || c === 'fire' || c === 'white') lights.push(x, y, r, a, c); };
+  const body = (e, x, y, sx, sy) => { spr(e, x, y); if (e.gl && nite > .15 && sx !== 0) late.push(e.gl, x, y); };
+  const vehicle = (n, x, y, a, tm, h = 0, dm = 0) => { const e = Art.bake(n, { a: dir(a), k, team: tm, dmg: dm }), px = X(x), py = Y(y, h); spr(e.sh, X(x), Y(y)); add(y, () => body(e, px, py)); return e; };
   function altOf(a, x, y) {
-    const e = a.path[a.path.length - 1] || a, d0 = len(x - a.x0, y - a.y0), d1 = len(e.x - x, e.y - y), g = gnd(x, y);
-    if (a.k === 'ball') { const q = clamp(d0 / (d0 + d1 || 1), 0, 1); return g + 1.5 + Math.sin(q * PI) * Math.min(75, (d0 + d1) * .34); }
-    if (a.k === 'bomb') return g + 19 * clamp(d1 / 46, 0, 1); let h = ALT[a.k] * clamp(d0 / 15 + .1, 0, 1); const land = a.path.length === 1 && (AIR[a.k].dmg || a.home && a.k !== 'fighter' || a.k === 'fighter' && a.home); if (land) h *= clamp(d1 / (a.k === 'cruise' ? 9 : 15), .04, 1); if (a.k === 'drone' || a.k === 'decoy') h += Math.sin(U.uT.value * 2 + a.id) * .35; return g + h;
+    const l = a.path[a.path.length - 1] || a, d0 = len(x - a.x0, y - a.y0), d1 = len(l.x - x, l.y - y); if (a.k === 'ball') return 1 + Math.sin(clamp(d0 / (d0 + d1 || 1), 0, 1) * PI) * Math.min(48, (d0 + d1) * .3); if (a.k === 'bomb') return 15 * clamp(d1 / 46, 0, 1) + .3;
+    let h = ALT[a.k] * clamp(d0 / 15 + .1, 0, 1); if (a.path.length === 1 && (AIR[a.k].dmg || a.home)) h *= clamp(d1 / (a.k === 'cruise' ? 9 : 15), .04, 1); return h + (a.k === 'drone' || a.k === 'decoy' ? Math.sin(T * 3 + a.id) * .15 : 0);
   }
-  const tm = new T.Matrix4(), tc = new T.Color(), ax = V3(), ay = V3(), az = V3(), UP = V3(0, 1, 0), dum = new T.Object3D(), SC = NATIONS.map(n => new T.Color(n.c));
-  let cnt = {};
-  function put(k, x, y, z, a, s, sc = 1, tilt = 0, col) { const m = inst[k], i = cnt[k] = (cnt[k] || 0) + 1; if (i > m.instanceMatrix.count) { cnt[k]--; return; } dum.position.set(x, y, z); dum.rotation.set(tilt, -a, 0); dum.scale.setScalar(sc); dum.updateMatrix(); m.setMatrixAt(i - 1, dum.matrix); m.setColorAt(i - 1, col || SC[s]); }
-  function putDir(k, p, f, s, sc, roll = 0) { const m = inst[k], i = cnt[k] = (cnt[k] || 0) + 1; if (i > m.instanceMatrix.count) { cnt[k]--; return; } ax.copy(f).normalize(); az.crossVectors(ax, UP).normalize(); ay.crossVectors(az, ax); if (roll) { const c = Math.cos(roll), q = Math.sin(roll); ay.multiplyScalar(c).addScaledVector(az, q); az.crossVectors(ax, ay); } tm.makeBasis(ax.multiplyScalar(sc), ay.multiplyScalar(sc), az.multiplyScalar(sc)).setPosition(p); m.setMatrixAt(i - 1, tm); m.setColorAt(i - 1, SC[s]); }
-  const turn = (a, b, k) => { let d = b - a; d -= Math.floor(d / TAU + .5) * TAU; return a + d * Math.min(1, k); };
-
-  function drawEnts(dt, al, tmId) {
-    const t = U.uT.value, night = U.uN.value;
-    for (const e of S.ents) {
-      if (!(tmId < 0 || seenBy(e, tmId))) continue; const x = e.px === undefined ? e.x : e.px + (e.x - e.px) * al, y = e.py === undefined ? e.y : e.py + (e.y - e.py) * al, k = e.t, hp = e.hp / maxHp(e);
-      let r = recs.get(e.id); if (!r) { recs.set(e.id, r = { a: TYPES[k].unit ? e.a : (hash(e.id, 1, 1) - .5) * .7, t: e.a, em: R() }); if (!TYPES[k].unit && k !== 'city') { clearTrees(x, y, TYPES[k].r * .8); flatten(x, y, TYPES[k].r); } } r.f = frameN;
-      const g = hAt(x, y);
-      if (k === 'city') { if (e.cap) put('tv', x, g, y, 0, e.s); if (night > .05) fire(x, g + 2, y, 19 + e.lvl * 2, .001, .55 * night * hp, .27 * night * hp, .075 * night * hp, { st: -1 }); }
-      else if (TYPES[k].unit) {
-        const vx = e.x - (e.px ?? e.x), vy = e.y - (e.py ?? e.y), mv = len(vx, vy) > .02; if (mv) r.a = turn(r.a, Math.atan2(vy, vx), dt * 5); else r.a = turn(r.a, e.a, dt * .8); r.t = turn(r.t, e.a, dt * 6);
-        if (k === 'ship') { const b = Math.sin(t * 1.2 + e.id) * .05; put('ship', x, .05 + b, y, r.a, e.s, 1, b * .7); if (mv && R() < dt * 14) smoke(x - Math.cos(r.a) * 4, .15, y - Math.sin(r.a) * 4, .8, 1.8, { vy: 0, vx: 0, g: 1.4, a: .35, r: .8, gr: .85, b: .88 }); }
-        else { const n = Math.max(1, Math.ceil(hp * 3)), off = [[1.9, 0], [-1.5, 2], [-1.5, -2]];
-          for (let i = 0; i < n; i++) { const [o, q] = off[i], X = x + Math.cos(r.a) * o - Math.sin(r.a) * q, Y = y + Math.sin(r.a) * o + Math.cos(r.a) * q, G = hAt(X, Y), wet = G < -.05, h = wet ? .25 : G; if (wet) put('barge', X, 0, Y, r.a, e.s, .8); put(k, X, h, Y, r.a, e.s, .92); if (k !== 'inf') put(k + 'T', X, h, Y, r.t, e.s, .92); else if (!mv && !wet) for (const m of [-.5, .5]) put('man', X + Math.cos(r.t + m) * 2, hAt(X + Math.cos(r.t + m) * 2, Y + Math.sin(r.t + m) * 2), Y + Math.sin(r.t + m) * 2, r.t, e.s, 1.1); if (mv && !wet && R() < dt * 5) smoke(X, G + .2, Y, .5, 1.1, { r: .42, gr: .36, b: .26, a: .28, vy: .5 }); } }
-      } else {
-        put(k, x, g + .05, y, k === 'yard' ? yardAng(e, r) : r.a, e.s); if (k === 'radar') put('dish', x + Math.cos(r.a) * .5 + Math.sin(r.a) * .4, g, y + Math.sin(r.a) * .5 - Math.cos(r.a) * .4, t * 1.6 + e.id, e.s); if (k === 'sam' || k === 'gun') { r.t = turn(r.t, e.a, dt * 8); const b = k === 'sam' ? -.7 : .6; put(k + 'T', x - Math.cos(r.a) * b, g, y - Math.sin(r.a) * b, r.t, e.s); }
-        r.em -= dt; if (r.em < 0 && (k === 'factory' || k === 'plant')) { r.em = .28 + R() * .2; const c = Math.cos(r.a), q = Math.sin(r.a), at = (ox, oz, h, s, cl, a) => smoke(x + ox * c - oz * q, g + h, y + ox * q + oz * c, s, 3.2 + R() * 2, { r: cl, gr: cl, b: cl, a, vy: 1.7, vx: 1.1 }); if (k === 'factory') { at(3.4, 2.7, 6.3, .5, .3, .42); if (R() < .5) at(4.8, 2.7, 5.1, .4, .34, .35); } else { at(-2.9, -1.4, 6, 1, .85, .34); at(1.6, -1.8, 6, 1, .85, .34); } }
-        if (night > .1 && (k === 'factory' || k === 'plant' || k === 'airfield' || k === 'yard')) fire(x, g + 1.5, y, 9, .001, .22 * night, .13 * night, .045 * night, { st: -1 });
-      }
-      // повреждённое горит
-      if (hp < .62 && !TYPES[k].unit) { r.fl = (r.fl || 0) - dt; if (r.fl < 0) { r.fl = .09 / (opt.high ? 1 : .6); const w = k === 'city' ? 9 : 3, n = 1 + Math.floor((1 - hp) * (k === 'city' ? 5 : 2.6)), i = Math.floor(R() * n), X = x + (hash(e.id, i, 3) - .5) * w * 1.7, Y = y + (hash(e.id, i, 4) - .5) * w * 1.7, G = hAt(X, Y) + 1; fire(X + R() - .5, G, Y + R() - .5, .9 + R() * .8, .5, 2.4, .85, .18, { vy: 3, cool: 1 }); if (R() < .55) smoke(X, G + 1.5, Y, 1, 3.5 + R() * 2.5, { r: .06, gr: .055, b: .055, vy: 2.6, vx: 1.6, a: .6 }); if (R() < .3) fire(X, G, Y, 7, .15, .5, .2, .05, { st: -1 }); } }
+  function drawEnt(e, tm, al, dt) {
+    const t = e.t, x = e.px === undefined ? e.x : e.px + (e.x - e.px) * al, y = e.py === undefined ? e.y : e.py + (e.y - e.py) * al, U = TYPES[t].unit, hp = e.hp / maxHp(e), wasHit = e.hit && S.tick - e.hit < 1600; let v = V.get(e.id);
+    if (!v) { v = { a: U ? e.s * 2.4 : 0, ta: e.a || 0, hits: [], w: R() * .2, em: R(), n: 3, x, y }; if (t === 'city') { v.b = cityPlan(e); const need = Math.floor((1 - hp) * v.b.length * 1.84); for (let i = 0; i < need; i++) { const l = v.b.filter(q => q.st < 2).sort((a, b) => b.st - a.st || a.o - b.o)[0]; if (l) l.st++; } } V.set(e.id, v); } v.f = frameN; const vis = on(x, y, 18); if (t === 'city') cityTick(e, v, dt); if (!vis) return; v.em -= dt;
+    if (t === 'city') {
+      const ef = S.sides[e.s].eff; for (const q of v.b) { const wx = e.x + q.x, wy = e.y + q.y, px = X(wx), py = Y(wy), lit = hash(q.o * 999 | 0, 1, 1) < ef ? 1 : 0; if (q.st === 2) { const rb = Art.bake('rub' + q.v, { k }); if (q.c <= 0) spr(rb.sh, px, py); add(wy - .3, () => { spr(rb, px, py); if (q.c > 0) { const z = Art.bake(q.n, { k, dmg: .35 }), cut = Math.round((1 - q.c) * (z.oy + 1)), hh = z.h - cut; if (hh > 1) g.drawImage(z.c, z.x, z.y, z.w, hh, px - z.ox + Math.round((R() - .5) * 2), py - z.oy + cut, z.w, hh); } }); } else { const z = Art.bake(q.n, { k, dmg: q.st ? .45 : 0 }); spr(z.sh, px, py); add(wy, () => body(z, px, py, lit)); } if (q.fire > 0) { if (q.o < .55) fire(wx, wy + .4, q.st === 2 ? .3 : 1.4, q.n[0] === 'b' ? .95 : .7); if (R() < dt * 2.2) smoke(wx, wy, 2.5, 1.4, 3 + R() * 2, { sh: 0, vh: 3 }); } }
+      if (e.cap) { const z = Art.bake('tv', { k, team: e.s, dmg: hp < .4 && wasHit ? .5 : 0 }); spr(z.sh, X(e.x), Y(e.y + .9)); add(e.y + .9, () => body(z, X(e.x), Y(e.y + .9))); } if (nite > .05) { light(e.x, e.y, 26, 1 * hp * (.35 + .65 * ef), 'warm'); } return;
     }
-    for (const a of S.air) {
-      if (!(tmId < 0 || airSeen(a, tmId)) || a.dead) continue; const x = a.px + (a.x - a.px) * al, y = a.py + (a.y - a.py) * al, h = altOf(a, x, y); let r = recs.get('a' + a.id); if (!r) recs.set('a' + a.id, r = { p: V3(x, h, y), f0: V3(Math.cos(a.a), a.k === 'ball' ? 1.2 : .1, Math.sin(a.a)), roll: 0, la: a.a, em: 0 }); r.f = frameN;
-      const p = V3(x, h, y), dv = p.clone().sub(r.p); if (dv.lengthSq() > 1e-5) { r.f0.lerp(dv.normalize(), Math.min(1, dt * 7)); r.f0.y = clamp(r.f0.y, -3, 3); } r.p.copy(p); let dA = a.a - r.la; dA -= Math.floor(dA / TAU + .5) * TAU; r.la = a.a; r.roll = turn(r.roll, clamp(dt ? dA / dt * .6 : 0, -1, 1), dt * 4);
-      putDir(a.k, p, r.f0, a.s, a.k === 'drone' || a.k === 'decoy' ? 1.15 : 1.05, a.k === 'ball' ? 0 : r.roll); const f = r.f0.clone().normalize(), jet = a.k === 'cruise' || a.k === 'ball', tl = p.clone().addScaledVector(f, a.k === 'ball' ? -2.2 : a.k === 'bomber' ? -2.9 : a.k === 'fighter' ? -2.2 : -1.6);
-      if (jet || a.k === 'bomber' || a.k === 'fighter') fire(tl.x, tl.y + .2, tl.z, a.k === 'ball' ? 1.5 : .75, .001, 4, 1.9, .7); else if (a.k === 'drone') fire(tl.x, tl.y + .1, tl.z, .3, .001, 1.4, .6, .2);
-      r.em -= dt; if (r.em < 0 && jet) { r.em = a.k === 'ball' ? .025 : .05; smoke(tl.x, tl.y, tl.z, a.k === 'ball' ? .8 : .42, a.k === 'ball' ? 3 : 1.6, { vy: .1, r: .75, gr: .74, b: .74, a: .42, g: 1.1, vx: .3 }); if (jet) fire(x, gnd(x, y) + .5, y, 8, .12, .35, .16, .05, { st: -1 }); }
-      if (r.em < 0 && (a.k === 'bomber' || a.k === 'fighter')) { r.em = .05; smoke(tl.x, tl.y, tl.z, .2, 1.3, { vy: 0, vx: 0, r: .9, gr: .92, b: .95, a: .26, g: .6 }); }
+    if (U) {
+      const mv = len(x - v.x, y - v.y); if (mv > .002) v.a = turn(v.a, Math.atan2(y - v.y, x - v.x), dt * 3); v.x = x; v.y = y; v.ta = turn(v.ta, S.tick - (e.shot || 0) < 60 || e.a ? e.a || v.a : v.a, dt * 4); const c = Math.cos(v.a), s = Math.sin(v.a);
+      if (t === 'ship') { const z = vehicle('ship', x, y, v.a, e.s, Math.sin(T * 1.3 + e.id) * .08, hp < .4 ? .2 : 0); if (mv > .002 && v.em < 0) { v.em = .12; smoke(x - c * 4.6, y - s * 4.6, 0, .6, 1.6, { sh: 2, vh: 0, vx: 0, a: .5 }); } if (nite > .1) light(x, y, 6, .4, 'white'); if (hp < .5 && wasHit) fire(x, y, 1.5, 1.2); return; }
+      const n = Math.max(1, Math.ceil(hp * 3)), P = [[1.7, 0], [-1.3, -2.1], [-1.5, 2.1]]; if (n < v.n) { const q = P[n]; ruins.push({ x: x + q[0] * c - q[1] * s, y: y + q[0] * s + q[1] * c, n: t, a: dir(v.a), d: .3, s: -1 }); boom(x + q[0] * c - q[1] * s, y + q[0] * s + q[1] * c, 3); } v.n = n;
+      for (let i = 0; i < n; i++) { const wx = x + P[i][0] * c - P[i][1] * s, wy = y + P[i][0] * s + P[i][1] * c; vehicle(t, wx, wy, v.a, e.s); if (t !== 'inf') { const z = Art.bake(t + 'T', { a: dir(t === 'art' ? v.ta : v.ta), k, team: e.s }), px = X(wx), py = Y(wy); add(wy + .01, () => spr(z, px, py)); } if (mv > .002 && v.em < 0) smoke(wx - c * 1.6, wy - s * 1.6, .1, .45, .9, { sh: 3, vh: .5, a: .45 }); if (nite > .2) light(wx + c * 3, wy + s * 3, 3.6, .5, 'white'); }
+      if (t === 'inf') for (let i = 0; i < n * 2; i++) { const o = [[0, -1], [0, 1.1], [-2.8, -.3], [-3.1, .6], [2.8, 2], [2.6, -2]][i], wx = x + o[0] * c - o[1] * s, wy = y + o[0] * s + o[1] * c, z = Art.bake('man', { a: dir(v.a), k, team: e.s }), py = Y(wy, mv > .002 && (T * 6 + i | 0) % 2 ? .1 : 0), px = X(wx); spr(z.sh, px, Y(wy)); add(wy, () => spr(z, px, py)); } if (v.em < 0) v.em = .1; return;
     }
-    for (const m of S.shots) {
-      const a = S.air.find(q => q.id === m.tid); if (!a) continue; const x = m.px + (m.x - m.px) * al, y = m.py + (m.y - m.py) * al, q = clamp(1 - len(a.x - x, a.y - y) / m.d0, 0, 1), h0 = m.hi ? ALT.fighter : 2, h = gnd(x, y) + h0 + (altOf(a, a.x, a.y) - gnd(a.x, a.y) - h0) * Math.sqrt(q); if (tmId >= 0 && team(m.s) !== tmId && !(S.avis[cellAt(x, y)] >> tmId & 1)) continue;
-      let r = recs.get('m' + m.id); if (!r) recs.set('m' + m.id, r = { p: V3(x, h - .5, y), f0: V3(0, 1, 0) }); r.f = frameN; const p = V3(x, h, y), dv = p.clone().sub(r.p); if (dv.lengthSq() > 1e-4) r.f0.copy(dv); 
-      const L = dv.length(), n = Math.min(8, Math.ceil(L / .7)); for (let i = 0; i < n; i++) smoke(r.p.x + dv.x * i / n, r.p.y + dv.y * i / n, r.p.z + dv.z * i / n, .3, 1.5 + R(), { vy: .1, r: .85, gr: .85, b: .85, a: .5, g: .9 }); r.p.copy(p); putDir('shot', p, r.f0, m.s, 1.2); fire(p.x, p.y, p.z, 1.3, .001, 4, 2.4, 1);
+    const fresh = !wasHit && hp < .98 && !v.done, dm = wasHit ? hp < .33 ? .5 : hp < .66 ? .25 : 0 : 0; if (hp > .98) v.done = 1; if (t === 'sam' || t === 'gun') { v.ta = turn(v.ta, e.a || 0, dt * 7); vehicle(t, x, y, .4 + (e.id % 5) * .6, e.s, 0, dm); if (dm < .5) { const z = Art.bake(t + 'T', { a: dir(v.ta), k, team: e.s }), px = X(x), py = Y(y); add(y + .01, () => spr(z, px, py)); } }
+    else { const z = Art.bake(t, { k, team: e.s, dmg: dm }), px = X(x), py = Y(y), up = fresh ? clamp((hp - .3) / .68, .15, 1) : 1; if (up === 1) spr(z.sh, px, py); add(y, () => { if (up < 1) { const cut = Math.round(z.oy * (1 - up)); g.drawImage(z.c, z.x, z.y + cut, z.w, z.h - cut, px - z.ox, py - z.oy + cut, z.w, z.h - cut); g.fillStyle = '#d0a04a'; for (let i = 0; i < z.w; i += k) g.fillRect(px - z.ox + i, py - z.oy + cut - 2, 1, Math.min(k * 1.5, z.h - cut)); g.fillRect(px - z.ox, py - z.oy + cut - 1, z.w, 1); } else body(z, px, py, 1); }); if (t === 'radar') { const q = Art.bake('dish', { a: dir(T * 1.4 + e.id), k, team: e.s }); add(y + .02, () => spr(q, px + (k >> 1), py)); } }
+    if (v.em < 0 && !fresh) { v.em = .3 + R() * .2; const ef = S.sides[e.s].eff; if (t === 'factory' && R() < ef) smoke(x + 3.4, y + 2.6, 6.2, .8, 3 + R() * 2, { sh: 1, a: .7 }); if (t === 'plant') { smoke(x - 2.9, y - 1.4, 6, 1.2, 3 + R(), { sh: 2, a: .6 }); smoke(x + 1.6, y - 1.8, 6, 1.2, 3 + R(), { sh: 2, a: .6 }); } if (t === 'refinery' && R() < .6) smoke(x + 5, y - 3.4, 9.3, .6, 2.5, { sh: 0 }); } if (t === 'refinery' && dm < .5 && !fresh) fire(x + 5, y - 3.4, 8, .7);
+    if (nite > .05 && TYPES[t].r > 5 && !fresh) light(x, y, TYPES[t].r * 1.6, .55, 'warm'); if (wasHit && hp < .66) { const n = hp < .33 ? 3 : 1; for (let i = 0; i < n; i++) { const fx1 = x + (hash(e.id, i, 3) - .5) * (TYPES[t].r || 3), fy = y + (hash(e.id, i, 4) - .5) * (TYPES[t].r || 3) * .7; fire(fx1, fy, 1, 1.1); if (R() < dt * 2.5) smoke(fx1, fy, 2, 1.4, 3 + R() * 2, { sh: 0, vh: 3 }); } }
+  }
+  const flames = []; function fire(x, y, h, s) { if (on(x, y, 4)) flames.push(x, y, h, s); }
+  // заготовка впрок: за кадр не больше пары миллисекунд, чтобы бой не дёргался
+  let todo = [], todoK = '';
+  function warm(t0) {
+    const id = k + key; if (todoK !== id) { todoK = id; todo = []; const K = k, b = (n, o) => todo.push(() => Art.bake(n, { k: K, ...o })); for (const n of ['block0', 'block1', 'block2', 'block3', 'block4', 'block5', 'house', 'house2', 'house3']) { b(n, { dmg: .45 }); b(n, { dmg: .35 }); b(n, {}); } for (let i = 0; i < 4; i++) b('rub' + i, {}); for (const r of [1.2, 2.2, 3.5, 5]) for (let v = 0; v < 3; v++) todo.push(() => Art.crater(r, v, K)); for (let v = 0; v < 3; v++) todo.push(() => Art.crater(1.5, v, K, true), () => Art.tree('dead', v, K));
+      S.sides.forEach((_, s) => { for (const n of ['drone', 'cruise', 'tank', 'tankT', 'inf', 'man']) for (let a = 0; a < 16; a++) b(n, { a, team: s }); }); todo.reverse(); }
+    while (todo.length && performance.now() - t0 < 5) todo.pop()(); const N = CH * k, a = Math.floor(cx / N), c = Math.floor(cy / N); if (frameN % 3 === 0 && performance.now() - t0 < 4) for (let j = Math.max(0, c - 1); j <= Math.min(CY - 1, Math.floor((cy + vh) / N) + 1); j++) for (let i = Math.max(0, a - 1); i <= Math.min(CX - 1, Math.floor((cx + vw) / N) + 1); i++) if (!chunks[lv].has(j * 100 + i)) return chunk(lv, i, j);
+  }
+  function frame(dt, al, tm) { const t0 = performance.now(); draw(dt, al, tm); warm(t0); }
+  function draw(dt, al, tm) {
+    frameN++; T += dt; const c1 = Math.cos(((S.t % DAY) / DAY - .683) * TAU); nite = clamp((c1 - .3) / .38, 0, 1); nite = nite * nite * (3 - 2 * nite); view(Math.max(dt, .008)); list.length = lights.length = late.length = flames.length = 0; g.imageSmoothingEnabled = false; g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    // земля
+    const N = CH * k, i0 = Math.floor(cx / N), i1 = Math.floor((cx + vw) / N), j0 = Math.floor(cy / N), j1 = Math.floor((cy + vh) / N), t0 = performance.now(); if (cx < 0 || cy < 0 || cx + vw > W * k || cy + vh > H * k) { g.fillStyle = '#143f5b'; g.fillRect(0, 0, vw, vh); }
+    for (let j = Math.max(0, j0); j <= Math.min(CY - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(CX - 1, i1); i++) { let c = chunks[lv].get(j * 100 + i); if (!c && performance.now() - t0 < 5) c = chunk(lv, i, j); if (c) g.drawImage(c, i * N - cx, j * N - cy); else g.drawImage(chunks[0].get(j * 100 + i), i * N - cx, j * N - cy, N, N); }
+    // блики на воде
+    g.fillStyle = nite > .5 ? '#9fb6d055' : '#dff0ee88'; const gs = 7, wx0 = Math.floor(cx / k / gs), wy0 = Math.floor(cy / k / gs), wx1 = (cx + vw) / k / gs, wy1 = (cy + vh) / k / gs; if (k > 2) for (let j = wy0; j <= wy1; j++) for (let i = wx0; i <= wx1; i++) { const q = hash(i, j, 7), ph = (T * .35 + q * 5) % 1; if (ph > .5) continue; const x = (i + hash(i, j, 8 + (T * .35 + q * 5 | 0) % 9)) * gs, y = (j + hash(i, j, 28 + (T * .35 + q * 5 | 0) % 9)) * gs; if (inMap(x, y) && M.h[(y | 0) * W + (x | 0)] < SEA - .02) g.fillRect(X(x), Y(y), Math.round((1 - Math.abs(ph * 4 - 1)) * k * .7) + 1, 1); }
+    // границы и туман войны
+    if (ownV !== OWNV && T - ownT > .7 || ownV < 0 || T - ownT > 6 || T < ownT) { ownV = OWNV; ownT = T; borders(); } const f0 = cx / k * 2, f1 = cy / k * 2; g.drawImage(own, f0, f1, vw / k * 2, vh / k * 2, 0, 0, vw, vh);
+    // руины, посёлки, транспорт
+    for (const r of ruins) if (on(r.x, r.y, 10)) { const e = Art.bake(r.n, { a: r.a || 0, k, dmg: r.d || 0, team: -1 }); spr(e.sh, X(r.x), Y(r.y)); const px = X(r.x), py = Y(r.y); add(r.y, () => spr(e, px, py)); }
+    for (const q of props) if (on(q.x, q.y, 6)) { const e = q.st === 2 ? Art.bake('rub' + (q.x * 7 & 3), { k }) : Art.bake(q.n, { k, dmg: q.st ? .45 : 0 }), px = X(q.x), py = Y(q.y); spr(e.sh, px, py); add(q.y, () => { body(e, px, py); if (q.n === 'turb' && !q.st && k > 2) { const hy = py - Math.round(6.4 * SQ * k); g.strokeStyle = '#e6e6e0'; g.lineWidth = 1; g.beginPath(); for (let i = 0; i < 3; i++) { const a = q.a + T * 1.8 + i * TAU / 3; g.moveTo(px + .5, hy + .5); g.lineTo(px + .5 + Math.cos(a) * 2.5 * k, hy + .5 + Math.sin(a) * 2.5 * k); } g.stroke(); } }); if (nite > .1 && q.n[0] === 'h' && !q.st) light(q.x, q.y, 4, .5, 'warm'); }
+    for (const c of cars) { if (c.off > 0) { c.off -= dt; continue; } const L1 = c.r[c.r.length - 1].s; c.s += c.d * c.v * dt; if (c.s < 9 || c.s > L1 - 9) { c.d = c.s < 9 ? 1 : -1; c.s = clamp(c.s, 9, L1 - 9); } const q = at(c.r, c.s), a = q.a + (c.d < 0 ? PI : 0); c.p = { x: q.x - Math.sin(a) * .35, y: q.y + Math.cos(a) * .35 }; if (k > 2 && on(q.x, q.y, 2)) { vehicle(c.n, c.p.x, c.p.y, a, -1); if (nite > .2) light(q.x + Math.cos(a) * 2, q.y + Math.sin(a) * 2, 2.6, .6, 'white'); } }
+    for (const c of trains) { if (c.off > 0) { c.off -= dt; continue; } const L1 = c.r[c.r.length - 1].s; c.s += c.d * 7 * dt; if (c.s < 20 || c.s > L1 - 1) { c.d *= -1; c.s = clamp(c.s, 20, L1 - 1); } c.ps = ['loco', ...c.w].map((n, i) => ({ ...at(c.r, c.s - i * 3.5 - (i ? .3 : 0)), n })); for (const q of c.ps) if (on(q.x, q.y, 4)) vehicle(q.n, q.x, q.y, q.a, -1); if (R() < dt * 5) smoke(c.ps[0].x, c.ps[0].y, 1.6, .5, 1.6, { sh: 1, a: .6 }); if (nite > .2) light(c.ps[0].x + 3 * Math.cos(c.ps[0].a), c.ps[0].y + 3 * Math.sin(c.ps[0].a), 5, .8, 'white'); }
+    // линии электропередачи
+    if ((lineT -= dt) < 0) { lineT = 1.5; lines = []; for (const e of S.ents) if ((e.t === 'plant' || e.t === 'solar') && (tm < 0 || seenBy(e, tm))) { const c = near(S.ents.filter(q => q.t === 'city' && !foes(q.s, e.s)), e); if (!c || dist(c, e) > 80) continue; const d = dist(c, e) - 15, n = Math.max(1, Math.round(d / 8)), l = []; for (let i = 0; i <= n; i++) { const q = (5 + d * i / n) / dist(c, e); l.push({ x: e.x + (c.x - e.x) * q, y: e.y + (c.y - e.y) * q }); } lines.push(l); } }
+    if (k > 2) for (const l of lines) l.forEach((q, i) => { if (!on(q.x, q.y, 9)) return; const e = Art.bake('pylon', { k }), px = X(q.x), py = Y(q.y); spr(e.sh, px, py); add(q.y, () => { spr(e, px, py); const z = l[i + 1]; if (z) { g.strokeStyle = '#22242ab0'; g.lineWidth = 1; for (const o of [-.9, .9]) { const ax = px + o * k, ay = py - 3.9 * SQ * k, bx = X(z.x) + o * k, by = Y(z.y, 3.9); g.beginPath(); g.moveTo(ax, ay); g.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + k * .9, bx, by); g.stroke(); } } }); });
+    for (const e of S.ents) if (tm < 0 || seenBy(e, tm)) drawEnt(e, tm, al, dt); if (frameN % 90 === 0) { for (const [i, v] of V) if (v.f < frameN - 1200) V.delete(i); for (const [i, v] of AV) if (v.f < frameN - 10) AV.delete(i); if (ruins.length > 260) ruins.splice(0, ruins.length - 260); }
+    list.sort((a, b) => a.y - b.y); for (const q of list) q.f(); list.length = 0;
+    air(dt, al, tm); particles(dt, 0);
+    if (tm >= 0) { if ((fogT -= dt) < 0) { fogT = .25; const im = fg.createImageData(GW, GH); for (let i = 0; i < GW * GH; i++) { im.data[i * 4] = 12; im.data[i * 4 + 1] = 16; im.data[i * 4 + 2] = 28; im.data[i * 4 + 3] = S.vis[i] >> tm & 1 ? 0 : 118; } fg.putImageData(im, 0, 0); } g.imageSmoothingEnabled = true; g.drawImage(fog, cx / k / CELL, cy / k / CELL, vw / k / CELL, vh / k / CELL, 0, 0, vw, vh); g.imageSmoothingEnabled = false; }
+    for (let i = 0; i < flames.length; i += 4) light(flames[i], flames[i + 1], 7 * flames[i + 3], .75 + Math.sin(T * 13 + i) * .12, 'fire'); for (const f of fx) if (f.t > 0 && !f.ring && !f.shock) { const q = f.t / f.l; light(f.x, f.y - (f.h || 0) * SQ, f.flash ? f.r * 2.6 : f.burn ? f.r * 5 : f.r * 4, f.flash ? 1 : f.burn ? .6 : Math.max(0, 1 - q * 1.6), f.flash ? 'white' : 'fire'); }
+    // свет: ночью умножаем картинку на карту света, днём только добавляем зарево
+    const lw = lm.width, lh = lm.height, z = lw / vw, dusk = clamp(1 - Math.abs(c1 - .3) / .3, 0, 1), am = [mix(255, 74, nite), mix(255 - dusk * 34, 92, nite), mix(255 - dusk * 70, 146, nite)]; if (nite > .01 || dusk > .02) { lg.globalCompositeOperation = 'source-over'; lg.globalAlpha = 1; lg.fillStyle = `rgb(${am.map(Math.round)})`; lg.fillRect(0, 0, lw, lh); lg.globalCompositeOperation = 'lighter'; put(lg, z, 1); g.globalCompositeOperation = 'multiply'; g.imageSmoothingEnabled = true; g.drawImage(lm, 0, 0, vw, vh); g.imageSmoothingEnabled = false; }
+    g.globalCompositeOperation = 'lighter'; put(g, 1, .1, 1); g.globalCompositeOperation = 'source-over'; g.globalAlpha = clamp((nite - .15) * 1.5, 0, 1); for (let i = 0; i < late.length; i += 3) spr(late[i], late[i + 1], late[i + 2]); g.globalAlpha = 1;
+    for (let i = 0; i < flames.length; i += 4) { const s = flames[i + 3] * k, q = Art.fires[s > 9 ? 2 : s > 4.5 ? 1 : 0][(T * 12 + i * 5 | 0) % 12]; spr(q, X(flames[i]), Y(flames[i + 1], flames[i + 2])); } particles(dt, 1);
+  }
+  function put(q, z, a, hot) { for (let i = 0; i < lights.length; i += 5) { const c = lights[i + 4]; if (hot && c !== 'fire' && c !== 'white') continue; const r = lights[i + 2] * k * z, x = (lights[i] * k - cx) * z, y = (lights[i + 1] * k - cy) * z; if (x < -r || y < -r || x > vw * z + r || y > vh * z + r) continue; q.globalAlpha = clamp(lights[i + 3] * a, 0, 1); q.drawImage(glow[c], x - r, y - r * .8, r * 2, r * 1.6); } q.globalAlpha = 1; }
+  function borders() {
+    const w = W * 2, h = H * 2; if (!ownIx || ownIx.key !== M.key) { ownIx = new Int16Array(w * h); ownIx.key = M.key; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const a = x / 2 + (Art.sn(x * 2, y * 2) - .5) * 9, b = y / 2 + (Art.sn(x * 2 + 99, y * 2 + 50) - .5) * 9; ownIx[y * w + x] = M.cls[(y >> 1) * W + (x >> 1)] ? cellAt(clamp(a, 0, W - 1), clamp(b, 0, H - 1)) : -1; } }
+    const im = og.createImageData(w, h), D = im.data, C1 = NATIONS.map(n => Art.rgb(n.c)), O = S.own, at1 = i => ownIx[i] < 0 ? -1 : O[ownIx[i]]; for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) { const i = y * w + x, o = at1(i); if (o < 0) continue; const d = (a => a >= 0 && a !== o), n1 = d(at1(i + 1)) || d(at1(i - 1)) || d(at1(i + w)) || d(at1(i - w)), n2 = !n1 && (d(at1(i + 2)) || d(at1(i - 2)) || d(at1(i + 2 * w)) || d(at1(i - 2 * w))), c = C1[o]; D[i * 4] = c[0]; D[i * 4 + 1] = c[1]; D[i * 4 + 2] = c[2]; D[i * 4 + 3] = n1 ? 225 : n2 ? 110 : 13; } og.putImageData(im, 0, 0);
+  }
+  function air(dt, al, tm) {
+    for (const a of S.air) { if (a.dead || !(tm < 0 || airSeen(a, tm))) continue; const x = a.px === undefined ? a.x : a.px + (a.x - a.px) * al, y = a.py === undefined ? a.y : a.py + (a.y - a.py) * al, h = altOf(a, x, y); let v = AV.get(a.id); if (!v) AV.set(a.id, v = { a: a.a, h, em: 0 }); const mv = len(x - (v.x ?? x), y - (v.y ?? y)); v.f = frameN; v.a = turn(v.a, a.a, dt * 5); if (mv > .01) v.p = Math.round(clamp(Math.atan2(h - v.h, mv) / .35, -4, 4)); v.h = h; v.x = x; v.y = y; if (!on(x, y - h * SQ, 8) && !on(x, y, 8)) continue;
+      const e = Art.bake(a.k, { a: dir(v.a), k, team: a.s, pitch: a.k === 'ball' ? v.p || 0 : 0 }), px = X(x), py = Y(y, h); spr(e.sh, X(x + h * .5), Y(y - h * .3)); spr(e, px, py); const c = Math.cos(v.a), s = Math.sin(v.a); v.em -= dt; const jet = a.k === 'cruise' || a.k === 'ball' || a.k === 'fighter' || a.k === 'bomber', bk = { ball: 2.6, bomber: 3.6, fighter: 3, cruise: 2.2 }[a.k];
+      if (jet) { light(x, y - h * SQ, a.k === 'ball' ? 6 : 3, .8, 'fire'); if (v.em < 0) { v.em = a.k === 'ball' ? .03 : .05; const th = a.k === 'ball' ? Math.sin((v.p || 0) * .35) * bk : 0, ch = a.k === 'ball' ? Math.cos((v.p || 0) * .35) : 1; for (const o of a.k === 'bomber' ? [-.5, .5] : [0]) smoke(x - c * bk * ch - s * o, y - s * bk * ch + c * o, h - th, a.k === 'ball' ? .9 : .4, a.k === 'ball' ? 2.6 : 1.3, { sh: 2, vh: 0, vx: .4, a: a.k === 'ball' ? .8 : .5 }); } late.push(null); late.length--; }
+      if (nite > .3) { light(x, y - h * SQ, 1.6, .7, 'red'); }
     }
-    for (const q of projs) { q.t += dt; const u = Math.min(1, q.t / q.l), x = q.x + (q.x2 - q.x) * u, y = q.y + (q.y2 - q.y) * u, h = q.h + (gnd(q.x2, q.y2) + .6 - q.h) * u + Math.sin(u * PI) * q.arc; fire(x, h, y, .26, .001, 3, 1.8, .7, { st: .8, vx: (q.x2 - q.x) / q.l * .03, vy: Math.cos(u * PI) * q.arc * PI / q.l * .03, vz: (q.y2 - q.y) / q.l * .03 }); if (u >= 1) { explode(q.x2, q.y2, q.r); q.dead = 1; } }
-    projs = projs.filter(q => !q.dead); if (frameN % 60 === 0) for (const [k, r] of recs) if (r.f < frameN - 60) recs.delete(k);
+    for (const m of S.shots) { const a = S.air.find(q => q.id === m.tid); if (!a || tm >= 0 && !seen(m.x, m.y, tm) && team(m.s) !== tm) continue; const x = m.px + (m.x - m.px) * al, y = m.py + (m.y - m.py) * al, q = clamp(1 - len(a.x - x, a.y - y) / m.d0, 0, 1), h0 = m.hi ? ALT.fighter : 2, h = h0 + (altOf(a, a.x, a.y) - h0) * Math.sqrt(q), an = Math.atan2((a.y - y), a.x - x), e = Art.bake('shot', { a: dir(an), k }); spr(e, X(x), Y(y, h)); light(x, y - h * SQ, 5, .9, 'fire'); if (dt > .001) smoke(x, y, h, .55, 1.5, { sh: 2, vh: .1, vx: .3, a: .75 }); }
   }
-  const yardAng = (e, r) => { if (r.ya === undefined) { const p = nearCls(e.x, e.y, 18, 0); r.ya = p ? Math.atan2(p.y - e.y, p.x - e.x) : 0; } return r.ya; };
-
-  // событие боя → эффект; возвращает false, если игрок этого не видит
-  function event(e, tmId) {
-    const vis = tmId < 0 || inMap(e.x, e.y) && ((S.vis[cellAt(e.x, e.y)] | S.avis[cellAt(e.x, e.y)]) >> tmId & 1);
-    switch (e.k) {
-      case 'boom': if (vis || e.r > 13) explode(e.x, e.y, e.r); else { scorch(e.x, e.y, e.r); return false; } break;
-      case 'down': case 'miss': case 'jam': { if (!vis) return false; const h = altOf(e.a, e.x, e.y) - gnd(e.x, e.y); if (e.k === 'down') { explode(e.x, e.y, 3.4, h); for (let i = 0; i < 4; i++) spark(e.x, h + gnd(e.x, e.y), e.y, 8, 1.4, { fall: 9, s: .16 }); } else if (e.k === 'miss') explode(e.x + 2, e.y, 1.6, h); else for (let i = 0; i < 14; i++) spark(e.x, h + gnd(e.x, e.y), e.y, 5, .4, { r: .6, gr: 1.5, b: 3 }); break; }
-      case 'launch': case 'missile': if (!vis) return false; for (let i = 0; i < 9; i++) { const a = R() * 6.28; smoke(e.x, gnd(e.x, e.y) + (e.hi ? 16 : .8), e.y, .8, 1.5 + R(), { vx: Math.cos(a) * 3, vz: Math.sin(a) * 3, vy: .7, r: .62, gr: .6, b: .57, a: .5, drag: 2 }); } fire(e.x, gnd(e.x, e.y) + 1.5, e.y, 2.6, .2, 3, 1.8, .8); break;
-      case 'flak': { if (!vis) return false; const g = gnd(e.x, e.y) + 1.6, h = altOf(e.a, e.a.x, e.a.y), dx = e.a.x - e.x, dy = h - g, dz = e.a.y - e.y, l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1; for (let i = 0; i < 3; i++) { const v = 85, j = () => (R() - .5) * 7; fire(e.x + dx / l * i * 2, g + dy / l * i * 2, e.y + dz / l * i * 2, .1, l / v, 3.5, 2.1, .6, { vx: dx / l * v + j(), vy: dy / l * v + j(), vz: dz / l * v + j(), st: .014 }); } fire(e.x, g, e.y, .8, .06, 3, 2, .8); break; }
-      case 'fire': { if (!vis) return false; const g = gnd(e.x, e.y) + 1; for (let i = 0; i < 2; i++) { const l = len(e.x2 - e.x, e.y2 - e.y) || 1, v = 60; fire(e.x, g, e.y, .08, l / v, 3, 1.7, .5, { vx: (e.x2 - e.x) / l * v + (R() - .5) * 8, vy: (R() - .4) * 3, vz: (e.y2 - e.y) / l * v + (R() - .5) * 8, st: .014 }); } fire(e.x, g, e.y, .6, .05, 3, 2, .8); break; }
-      case 'cannon': case 'shell': { if (!vis) return false; const sh = e.k === 'shell', l = len(e.x2 - e.x, e.y2 - e.y); projs.push({ x: e.x, y: e.y, x2: e.x2, y2: e.y2, h: gnd(e.x, e.y) + 1.5, t: 0, l: l / (sh ? 55 : 80), arc: sh ? l * .22 : .4, r: sh ? 5 : 2.4 }); fire(e.x, gnd(e.x, e.y) + 1.6, e.y, 1.8, .09, 4, 2.4, .9); smoke(e.x, gnd(e.x, e.y) + 1.4, e.y, .8, 1.2, { r: .5, gr: .48, b: .45 }); break; }
-      case 'capture': for (let i = 0; i < 40; i++) { const c = SC[e.s]; spark(e.x + (R() - .5) * 14, gnd(e.x, e.y) + 5, e.y + (R() - .5) * 14, 10, 1.6, { r: c.r * 4, gr: c.g * 4, b: c.b * 4, fall: 6 }); } break;
-      case 'build': if (vis) for (let i = 0; i < 14; i++) { const a = i / 14 * 6.28; smoke(e.x + Math.cos(a) * 3, gnd(e.x, e.y) + .3, e.y + Math.sin(a) * 3, 1, 1.2, { vx: Math.cos(a) * 4, vz: Math.sin(a) * 4, drag: 2, r: .5, gr: .44, b: .33, a: .4 }); } break;
+  function particles(dt, pass) {
+    if (!pass) {
+      for (let i = projs.length; i--;) { const q = projs[i]; q.t += dt; const u = q.t / q.l; if (u >= 1) { projs.splice(i, 1); boom(q.x2, q.y2, q.r); } }
+      let n = 0; for (const a of parts) { a.t += dt; if (a.t >= a.l) continue; parts[n++] = a; if (a.t < 0) continue; a.x += a.vx * dt; a.y += a.vy * dt; a.h += a.vh * dt; if (a.dr) { const d = Math.exp(-dt * a.dr); a.vx *= d; a.vy *= d; } if (a.gr) a.vh -= a.gr * dt; if (a.f) { if (a.tr && R() < dt * 22) smoke(a.x, a.y, a.h, .4, 1.1, { sh: 0, vh: .5 }); if (a.h < 0) { a.h = 0; if (a.deb && a.vh < -5) { a.vh *= -.3; a.vx *= .5; a.vy *= .5; } else a.vx = a.vy = a.vh = a.gr = 0; } } else if (a.h < 0) a.h = 0; } parts.length = n;
+      n = 0; for (const f of fx) { f.t += dt; if (f.t < f.l) fx[n++] = f; } fx.length = n;
+      for (const a of parts) if (!a.f && a.t >= 0 && on(a.x, a.y - a.h * SQ, 5)) { const q = a.t / a.l, st = Math.min(7, (q * 7.99) | 0), e = Art.smokes[a.sh][a.v][clamp(Math.round((a.s * k * .32) + st * .8), 0, 7)], e2 = Art.smokes[a.sh][a.v][Math.max(st, 0)]; g.globalAlpha = a.a * Math.min(1, q * 8) * (1 - q * q); const w = Math.max(2, Math.round((a.s * (1 + q * 2.4)) * k * 1.5)); const u = st > 3 ? e2 : e; g.drawImage(u.c, u.x, u.y, u.w, u.h, X(a.x) - (w >> 1), Y(a.y, a.h) - (w >> 1), w, w); } g.globalAlpha = 1;
+      for (const f of fx) { if (f.t < 0) continue; const q = f.t / f.l; if (f.shock || f.ring) { g.strokeStyle = f.ring ? `rgba(225,240,240,${.7 * (1 - q)})` : `rgba(255,236,206,${.4 * (1 - q)})`; g.lineWidth = Math.max(1, k * .3 * (1 - q)); g.beginPath(); g.ellipse(X(f.x), Y(f.y), f.r * (.3 + q * 1.2) * k, f.r * (.3 + q * 1.2) * k * .75, 0, 0, TAU); g.stroke(); } } return;
     }
-    return !!vis;
+    for (const f of fx) { if (f.t < 0 || f.shock || f.ring || !on(f.x, f.y, 16)) continue; const q = f.t / f.l; if (f.burn) { const s = f.r * (q > .7 ? (1 - q) * 3.3 : 1) * k, e = Art.fires[s > 9 ? 2 : s > 4.5 ? 1 : 0][(T * 12 + f.x * 3 | 0) % 12]; spr(e, X(f.x), Y(f.y)); if (dt > .001 && R() < dt * 3.5) smoke(f.x, f.y, 1.4, .7 + f.r * .3, 2.5 + R() * 2.5, { sh: 0, vh: 2.6 }); continue; } if (f.flash) { const r = f.r * k * .5 * (1 - q); g.globalAlpha = .8 * (1 - q); g.drawImage(glow.white, X(f.x) - r, Y(f.y, f.h) - r, r * 2, r * 2); g.globalAlpha = 1; continue; } const e = Art.booms[f.s][f.v][Math.min(Art.FR - 1, q * Art.FR | 0)], z = f.r * k / Art.RAD[f.s], w = Math.round(e.w * z), h = Math.round(e.h * z); g.drawImage(e.c, e.x, e.y, e.w, e.h, X(f.x) - Math.round(e.ox * z), Y(f.y, f.h) - Math.round(e.oy * z), w, h); }
+    for (const a of parts) if (a.f && a.t >= 0) { g.fillStyle = a.c; const x = X(a.x), y = Y(a.y, a.h); if (a.ln) { g.fillRect(x, y, 2, 1); g.globalAlpha = .5; g.fillRect(X(a.x - a.vx * .016), Y(a.y - a.vy * .016, a.h - a.vh * .016), 2, 1); g.globalAlpha = 1; } else { const z = Math.max(1, Math.round(a.z * k / 6)); g.fillRect(x, y, z, z); } }
+    for (const q of projs) { const u = q.t / q.l, x = q.x + (q.x2 - q.x) * u, y = q.y + (q.y2 - q.y) * u, h = 1.5 + Math.sin(u * PI) * q.arc; g.fillStyle = '#ffe9a8'; g.fillRect(X(x), Y(y, h), 2, 2); }
   }
-  function stepParts(dt) {
-    for (const k of ['smoke', 'fire']) {
-      const L = layers[k], l = parts[k], out = []; let i = 0;
-      for (const p of l) {
-        const q = p.t / p.l, s = p.s * (1 + p.g * q), f = k === 'smoke' ? Math.min(1, q * 6) * (1 - q) * p.a : p.l < .01 ? p.a : (1 - q) * (1 - q * .3) * p.a, c = p.cool ? Math.max(.12, 1 - q * .9) : 1;
-        if (i < L.n) { L.a.aP.setXYZ(i, p.x, p.y, p.z); L.a.aC.setXYZW(i, p.r, p.gr * (p.cool ? c : 1), p.b * (p.cool ? c * c : 1), f); const sp = p.st > 0 ? Math.max(.25, Math.sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz) * p.st) : p.st || 0; L.a.aS.setXYZ(i, s, p.rot, sp); L.a.aD.setXYZ(i, p.vx, p.vy, p.vz); i++; }
-        p.t += Math.max(dt, 1e-4); if (p.t >= p.l) continue; out.push(p); const d = p.drag ? Math.max(0, 1 - p.drag * dt) : 1; p.vx *= d; p.vz *= d; if (p.drag) p.vy *= d; if (p.fall) p.vy -= p.fall * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.rot += p.vr * dt;
-      }
-      parts[k] = out; L.g.instanceCount = i; for (const a in L.a) L.a[a].needsUpdate = true;
-    }
-    for (const m of rings) if (m.visible) { const u = m.userData; u.t += dt; const q = u.t / .45; if (q >= 1) m.visible = false; else { m.scale.setScalar(.5 + u.r * Math.sqrt(q)); m.material.opacity = (1 - q) * .16; } }
-    for (const l of lights) { const u = l.userData; u.t += dt; l.intensity = u.t < u.l ? u.i * (1 - u.t / u.l) : 0; }
+  // ---- события боя ----
+  function event(e, tm) {
+    const s = seen(e.x, e.y, tm); switch (e.k) {
+      case 'boom': if (!s) return false; boom(e.x, e.y, e.r); return true;
+      case 'razed': { const v = V.get(e.id), U = TYPES[e.t].unit; if (e.t === 'city') { const l = v && v.b || []; l.forEach((q, i) => { ruins.push(q.st === 2 || q.o > .35 ? { x: e.x + q.x, y: e.y + q.y, n: 'rub' + q.v } : { x: e.x + q.x, y: e.y + q.y, n: q.n, d: .6 }); if (s && i % 3 === 0) { blast(e.x + q.x, e.y + q.y, 2 + R() * 2, 0, R() * 1.6); fx.push({ x: e.x + q.x, y: e.y + q.y, r: 1.4, t: -R() * 2, l: 25 + R() * 20, burn: 1 }); } if (s) dust(e.x + q.x, e.y + q.y, 1); }); } else if (e.t === 'ship') { for (let i = 0; i < 5; i++) blast(e.x + (R() - .5) * 6, e.y + (R() - .5) * 3, 2, 0, R()); } else { const n = Math.min(U ? 1 : 0, 1); ruins.push({ x: e.x, y: e.y, n: e.t, a: U ? dir(v ? v.a : 0) : e.t === 'sam' || e.t === 'gun' ? dir(.4 + (e.id % 5) * .6) : 0, d: n ? .3 : .62 }); if (s) { if (!U) dust(e.x, e.y, 2); fx.push({ x: e.x, y: e.y, r: U ? 1 : 2.2, t: 0, l: U ? 12 : 26, burn: 1 }); if (e.t === 'refinery' || e.t === 'depot') for (let i = 0; i < 7; i++) blast(e.x + (R() - .5) * 11, e.y + (R() - .5) * 8, 2.5 + R() * 3, 0, .15 + R() * 1.4); } } V.delete(e.id); return s; }
+      case 'build': { const n = S.ents.find(q => q.x === e.x && q.y === e.y && !TYPES[q.t].unit); if (n && !sites.some(q => q.x === n.x && q.y === n.y)) addSite(n); if (s) dust(e.x, e.y, .8); return s; }
+      case 'launch': if (!s) return false; for (let i = 0; i < 9; i++) { const a = R() * TAU; smoke(e.x + Math.cos(a), e.y + Math.sin(a), .5, .8, 1.5, { sh: 2, vx: Math.cos(a) * 4, vy: Math.sin(a) * 3, vh: 1, dr: 2, a: .7 }); } fx.push({ x: e.x, y: e.y, h: 1, r: 3, t: 0, l: .2, flash: 1 }); return true;
+      case 'missile': if (!s) return false; fx.push({ x: e.x, y: e.y, h: e.hi ? ALT.fighter : 2, r: 4, t: 0, l: .18, flash: 1 }); if (!e.hi) for (let i = 0; i < 7; i++) smoke(e.x + (R() - .5) * 2, e.y + (R() - .5) * 2, .3, .9, 1.7, { sh: 2, vh: .6, a: .8 }); return true;
+      case 'down': case 'miss': case 'jam': { if (tm >= 0 && !seen(e.x, e.y, tm) && !(S.avis[cellAt(clamp(e.x, 0, W - 1), clamp(e.y, 0, H - 1))] >> tm & 1)) return false; const h = altOf(e.a, e.x, e.y); if (e.k === 'down') { blast(e.x, e.y, 1.9, h); fx.push({ x: e.x, y: e.y, h, r: 4, t: 0, l: .2, flash: 1 }); const c = Math.cos(e.a.a), q = Math.sin(e.a.a); for (let i = 0; i < 9; i++) spark(e.x, e.y, h, 7, 1.8, { c: i % 2 ? '#3a3633' : '#ffb04a', deb: 1, z: 1 + (i % 3 === 0), tr: i < 3, vx: c * 7 + (R() - .5) * 9, vy: q * 7 + (R() - .5) * 7, vh: R() * 4, l: 2.4 }); } else if (e.k === 'miss') { blast(e.x + 1.5, e.y, 1, h); } else for (let i = 0; i < 12; i++) spark(e.x, e.y, h, 5, .4, { c: '#9fd0ff' }); return true; }
+      case 'drop': return s;
+      case 'flak': { if (!s) return false; const h = altOf(e.a, e.a.x, e.a.y) - 1.5, dx = e.a.x - e.x, dy = e.a.y - e.y, l = Math.sqrt(dx * dx + dy * dy + h * h) || 1; for (let i = 0; i < 3; i++) { const w = () => (R() - .5) * 6; parts.push({ f: 1, ln: 1, x: e.x, y: e.y, h: 1.5, vx: dx / l * 75 + w(), vy: dy / l * 75 + w(), vh: h / l * 75 + w(), t: -i * .05, l: l / 75, c: '#ffd76a', z: 1 }); } fx.push({ x: e.x, y: e.y, h: 1.5, r: 1.6, t: 0, l: .07, flash: 1 }); if (R() < .4) smoke(e.a.x + (R() - .5) * 3, e.a.y + (R() - .5) * 3, h, .5, 1.1, { sh: 0, vh: 0 }); return true; }
+      case 'fire': { if (!s) return false; const dx = e.x2 - e.x, dy = e.y2 - e.y, l = len(dx, dy) || 1; for (let i = 0; i < 2; i++) parts.push({ f: 1, ln: 1, x: e.x + dx / l * 2, y: e.y + dy / l * 2, h: 1, vx: dx / l * 55 + (R() - .5) * 5, vy: dy / l * 55 + (R() - .5) * 5, vh: 0, t: -i * .06, l: l / 55, c: '#ffe08a', z: 1 }); if (R() < .5) spark(e.x2 + (R() - .5) * 3, e.y2 + (R() - .5) * 3, .4, 4, .3); return true; }
+      case 'cannon': case 'shell': { if (!s) return false; const sh = e.k === 'shell', l = len(e.x2 - e.x, e.y2 - e.y), a = Math.atan2(e.y2 - e.y, e.x2 - e.x); projs.push({ x: e.x, y: e.y, x2: e.x2, y2: e.y2, t: 0, l: l / (sh ? 55 : 80) || .1, arc: sh ? l * .2 : .3, r: sh ? 5 : 2.6 }); fx.push({ x: e.x + Math.cos(a) * 2.5, y: e.y + Math.sin(a) * 2.5, h: 1.4, r: 3, t: 0, l: .11, flash: 1 }); for (let i = 0; i < 4; i++) smoke(e.x + Math.cos(a) * 2.6, e.y + Math.sin(a) * 2.6, 1.3, .55, 1, { sh: 1, vx: Math.cos(a) * 5, vy: Math.sin(a) * 5, vh: .4, dr: 3 }); return true; }
+      case 'capture': return true;
+    } return s;
   }
-
-  // ---- небо и камера ----
-  const DAY = 300, mix = (a, b, t) => a.clone().lerp(b, t), col = c => new T.Color(c), SKY = { day: col('#8fc0e6'), dusk: col('#e79a62'), night: col('#0c1730') };
-  function sky(t) {
-    const p = ((t + 62) % DAY) / DAY, h = Math.sin((p * 1.06 - .03) * TAU * .98) + .28, day = clamp(h * 2.2, 0, 1), dusk = clamp(1 - Math.abs(h - .12) * 3.2, 0, 1), n = 1 - day, a = p * TAU * .9; U.uN.value = clamp(n * 1.15, 0, 1);
-    const lx = Math.cos(a) * .9, el = h > 0 ? Math.min(.72, Math.max(.24, h * .62)) : .75; U.uSun.value.set(h > 0 ? lx : -.45, el, .55).normalize();
-    const c = mix(mix(col('#93a9dd'), col('#ffeed2'), day), col('#ff9a4a'), dusk * .6), I = 1.35 + day * 2.5; sun.color.copy(c); sun.intensity = I; hemi.color.copy(mix(mix(col('#6f86bd'), col('#a9cdf2'), day), col('#e8a988'), dusk * .4)); hemi.groundColor.set('#5a4f3a'); hemi.intensity = 1.15 + day * .1;
-    U.uSunC.value.copy(c).multiplyScalar(I / 3); U.uSky.value.copy(mix(mix(SKY.night, SKY.day, day), SKY.dusk, dusk * .55)); U.uAmb.value.copy(hemi.color).multiplyScalar(.22 + day * .42); scene.background = U.uSky.value;
-  }
-  function placeCam(dt) {
-    cam.d = clamp(cam.d, 38, 330); const w = cam.d * .3; cam.x = clamp(cam.x, w * .5, W - w * .5); cam.y = clamp(cam.y, w * .3, H - w * .3); const q = clamp((cam.d - 38) / 180, 0, 1), p = .86 + q * .3, sh = cam.shake; cam.shake = Math.max(0, sh - dt * 2.6 * (.3 + sh));
-    const jx = (R() - .5) * sh * .9, jy = (R() - .5) * sh * .9; camera.position.set(cam.x + jx, Math.sin(p) * cam.d + jy, cam.y + Math.cos(p) * cam.d); camera.lookAt(cam.x + jx * .5, 0, cam.y); camera.updateMatrixWorld();
-    const ext = clamp(cam.d * .62, 30, 190); sun.target.position.set(cam.x, 0, cam.y - cam.d * .06); sun.position.copy(sun.target.position).addScaledVector(U.uSun.value, 220); const sc = sun.shadow.camera; if (Math.abs(sc.right - ext) > .5) { sc.left = -ext; sc.right = ext; sc.top = ext; sc.bottom = -ext; sc.near = 20; sc.far = 460; sc.updateProjectionMatrix(); }
-  }
-  function updateMaps(dt, tmId) {
-    ownT -= dt; if (ownT <= 0) {
-      ownT = .4; const d = ownTex.image.data, o = S.own, c = NATIONS.map(n => { const v = parseInt(n.c.slice(1), 16); return [v >> 16, v >> 8 & 255, v & 255]; });
-      const wet = mats.wet; for (let y = 8; y < 472; y++) for (let x = 8; x < 792; x++) { const i = y * 800 + x, v = o[jit[i]], q = i * 4, k = c[v]; let al = 10; if (wet[i]) al = 0; else if (v !== o[jit[i + 1]] || v !== o[jit[i + 800]] || v !== o[jit[i - 1]] || v !== o[jit[i - 800]]) al = 235; else for (let g = 7; g > 1; g -= 2) if (v !== o[jit[i + g]] || v !== o[jit[i + g * 800]] || v !== o[jit[i - g]] || v !== o[jit[i - g * 800]]) al = 105 - g * 11; d[q] = k[0]; d[q + 1] = k[1]; d[q + 2] = k[2]; d[q + 3] = al; } ownTex.needsUpdate = true;
-    }
-    const v = visTex.image.data; U.uFog.value = tmId < 0 ? 0 : 1; if (tmId >= 0) { for (let i = 0; i < GW * GH; i++) { const t = S.vis[i] >> tmId & 1 ? 255 : 0, q = i * 4; v[q] += Math.sign(t - v[q]) * Math.min(Math.abs(t - v[q]), 14); } visTex.needsUpdate = true; }
-    if (burnDirty && frameN % 6 === 0) { burnTex.needsUpdate = true; burnDirty = 0; }
-  }
-  function resize() {
-    const w = innerWidth, h = innerHeight, dpr = Math.min(window.devicePixelRatio || 1, 2), s = opt.px === 1 ? Math.min(dpr, opt.high ? 1.6 : 1) : 1 / (opt.px === 2 ? 1.5 : 2.6) * Math.min(dpr, 1.35);
-    rend.setPixelRatio(1); rend.setSize(Math.round(w * dpr), Math.round(h * dpr), false); const a = Math.max(2, Math.round(w * s)), b = Math.max(2, Math.round(h * s)); for (const r of [rt, rtA, rtB, rtC, rtD]) if (r) r.dispose();
-    rt = new T.WebGLRenderTarget(a, b, { type: T.HalfFloatType, samples: opt.px === 1 && opt.high ? 4 : 0, magFilter: opt.px === 1 ? T.LinearFilter : T.NearestFilter }); const q = (d) => new T.WebGLRenderTarget(Math.max(1, a / d | 0), Math.max(1, b / d | 0), { type: T.HalfFloatType, depthBuffer: false }); rtA = q(3); rtB = q(3); rtC = q(9); rtD = q(9);
-    camera.aspect = w / h; camera.fov = w < h ? 46 : 34; camera.updateProjectionMatrix(); const ss = opt.high ? 2048 : 1024; if (sun.shadow.mapSize.x !== ss) { sun.shadow.mapSize.set(ss, ss); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
-  }
-  const pass = (m, to) => { quad.material = m; rend.setRenderTarget(to); rend.render(qScene, qCam); };
-  function frame(dt, al, tmId) {
-    frameN++; U.uT.value += dt; sky(S.t); placeCam(dt); updateMaps(dt, tmId); cities(); cnt = {}; drawEnts(dt, al, tmId); stepParts(dt);
-    for (const k in inst) { const m = inst[k]; m.count = cnt[k] || 0; if (m.count) { m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; } }
-    if (flat) { flat = false; terrainMesh.geometry.attributes.position.needsUpdate = terrainMesh.geometry.attributes.normal.needsUpdate = true; }
-    rend.shadowMap.autoUpdate = opt.high || frameN % 2 === 0; rend.info.reset(); rend.setRenderTarget(rt); rend.render(scene, camera);
-    const b = mats.bright.uniforms, l = mats.blur.uniforms; b.t.value = rt.texture; b.s.value.set(1 / rt.width, 1 / rt.height); pass(mats.bright, rtA);
-    for (const [x, y] of [[rtA, rtB], [rtC, rtD]]) { if (x === rtC) { b.t.value = rtA.texture; b.s.value.set(1 / rtA.width, 1 / rtA.height); l.t.value = rtA.texture; l.s.value.set(1 / rtA.width, 0); pass(mats.blur, rtC); } for (let i = 0; i < 2; i++) { l.t.value = x.texture; l.s.value.set((1 + i) / x.width, 0); pass(mats.blur, y); l.t.value = y.texture; l.s.value.set(0, (1 + i) / x.height); pass(mats.blur, x); } }
-    const c = mats.comp.uniforms; c.t.value = rt.texture; c.b1.value = rtA.texture; c.b2.value = rtC.texture; pass(mats.comp, null);
-  }
-  const ray = new T.Raycaster(), nd = new T.Vector2(), hit = V3();
-  function toWorld(px, py) { nd.set(px / innerWidth * 2 - 1, 1 - py / innerHeight * 2); ray.setFromCamera(nd, camera); let h = 0; for (let i = 0; i < 4; i++) { plane.constant = -h; if (!ray.ray.intersectPlane(plane, hit)) return { x: cam.x, y: cam.y }; h = gnd(hit.x, hit.z); } return { x: hit.x, y: hit.z }; }
-  const pv = V3();
-  function toScreen(x, y, up = 0, abs) { pv.set(x, abs === undefined ? gnd(x, y) + up : abs, y).project(camera); return { x: (pv.x + 1) / 2 * innerWidth, y: (1 - pv.y) / 2 * innerHeight, ok: pv.z < 1 }; }
-  // портреты для кнопок и альбома
-  function portraits(names, size = 160) {
-    const c = document.createElement('canvas'); c.width = c.height = size; const r = new T.WebGLRenderer({ canvas: c, alpha: true, antialias: true, preserveDrawingBuffer: true }); r.outputColorSpace = T.SRGBColorSpace; const s = new T.Scene(), k = new T.DirectionalLight('#fff2dd', 3.4); k.position.set(3, 6, 5); s.add(k, new T.HemisphereLight('#bcd8ff', '#6a5a48', 1.7)); const q = new T.OrthographicCamera(-1, 1, 1, -1, .1, 100), out = {};
-    const mat = unitMat(false); for (const n of names) { const ms = [n, ...({ sam: ['samT'], gun: ['gunT'], tank: ['tankT'], art: ['artT'], radar: ['dish'] }[n] || [])].map(g => { const m = new T.InstancedMesh(window.MODELS_GEO[g], mat, 1); m.setMatrixAt(0, new T.Matrix4()); m.setColorAt(0, SC[0]); m.frustumCulled = false; s.add(m); return m; });
-      const bb = new T.Box3(); ms.forEach(m => { m.geometry.computeBoundingBox(); bb.union(m.geometry.boundingBox); }); const o = bb.getCenter(V3()), rd = bb.getSize(V3()).length() * .43; q.position.set(o.x + 5, o.y + 6, o.z + 8); q.left = q.bottom = -rd; q.right = q.top = rd; q.lookAt(o); q.updateProjectionMatrix(); r.render(s, q); out[n] = c.toDataURL(); ms.forEach(m => { s.remove(m); m.dispose(); }); } r.dispose(); r.forceContextLoss(); return out;
-  }
-  function set(o) { const t = o.high !== undefined && o.high !== opt.high; Object.assign(opt, o); resize(); if (t && S) plantTrees(); }
-  return { init, newWorld, frame, event, resize, toWorld, toScreen, portraits, set, opt, cam, night: () => U.uN.value, gnd, altOf, get ground() { return mats.gc; }, get info() { return rend.info.render; }, get sun() { return U.uSun.value; } };
+  function set(o) { Object.assign(opt, o); vw = 0; }
+  return { init, newWorld, frame, event, resize() { vw = 0; }, toWorld, toScreen, portraits: l => Object.fromEntries(l.map(n => [n, Art.portrait(n)])), set, opt, cam, night: () => nite, altOf, get info() { return { k, p, vw, vh, parts: parts.length, chunks: chunks.map(c => c.size), trees: trees.length, roads: roads.length, rails: rails.length, props: props.length, ruins: ruins.length }; } };
 })();

@@ -1,10 +1,10 @@
 'use strict';
-// Подписи, полоски прочности, маршруты и мини-карта — плоский слой поверх 3D.
+// Подписи, полоски прочности, маршруты и мини-карта — плоский слой поверх картинки.
 const CITY = ['Ясень', 'Вороново', 'Каменка', 'Ольхов', 'Старый Брод', 'Заречье', 'Белогор', 'Липки', 'Соколье', 'Рудный', 'Тихая Гавань', 'Ключи', 'Перевал', 'Дубрава', 'Светлый', 'Маяк'];
 const cityName = e => CITY[(e.id * 7 + S.seed) % CITY.length];
 const Over = (() => {
-  const cv = document.getElementById('over'), g = cv.getContext('2d'), mini = document.getElementById('mini'), mg = mini.getContext('2d'); let dpr = 1, pics = {}, base = null, baseKey = '', pings = [];
-  function resize() { dpr = Math.min(window.devicePixelRatio || 1, 2); cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; }
+  const cv = document.getElementById('over'), g = cv.getContext('2d'), mini = document.getElementById('mini'), mg = mini.getContext('2d'); let dpr = 1, pics = {}, base = null, baseKey = '', pings = [], tint = null; const RGB = NATIONS.map(n => Art.rgb(n.c));
+  function resize() { dpr = Math.min(window.devicePixelRatio || 1, 1.5); cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; }
   const P = (x, y, u) => Gfx.toScreen(x, y, u);
   function poly(l, col, w, dash, close) { g.beginPath(); l.forEach((p, i) => { const q = P(p.x, p.y, .4); i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y); }); if (close) g.closePath(); g.lineWidth = w; g.strokeStyle = col; g.setLineDash(dash || []); g.stroke(); g.setLineDash([]); }
   function circle(x, y, r, col, fill) { const l = []; for (let i = 0; i < 48; i++) l.push({ x: x + Math.cos(i / 48 * TAU) * r, y: y + Math.sin(i / 48 * TAU) * r }); poly(l, col, 2, [6, 5], 1); if (fill) { g.fillStyle = fill; g.fill(); } }
@@ -35,7 +35,7 @@ const Over = (() => {
   function bar(x, y, w, h) { g.fillStyle = '#1a1022'; g.fillRect(x - w / 2 - 1, y - 1, w + 2, 6); g.fillStyle = h > .55 ? '#a6e06a' : h > .28 ? '#ffc04a' : '#ff5a4a'; g.fillRect(x - w / 2, y, w * h, 4); }
   function drawMini(tm) {
     if (baseKey !== M.key) { baseKey = M.key; base = document.createElement('canvas'); base.width = 200; base.height = 120; const b = base.getContext('2d'), im = b.createImageData(200, 120); for (let y = 0; y < 120; y++) for (let x = 0; x < 200; x++) { const v = M.h[y * 2 * W + x * 2], c = v < SEA - .07 ? [24, 74, 112] : v < SEA ? [52, 122, 152] : v < SEA + .02 ? [205, 184, 138] : v > ROCK ? [140, 136, 128] : fbm(x / 17 + 50, y / 17, M.seed + 9) > .56 ? [58, 84, 52] : [104, 126, 72]; im.data.set([...c, 255], (y * 200 + x) * 4); } b.putImageData(im, 0, 0); }
-    mg.drawImage(base, 0, 0); mg.globalAlpha = .34; for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) { const c = j * GW + i; if (M.cell[c]) { mg.fillStyle = NATIONS[S.own[c]].c; mg.fillRect(i * 2, j * 2, 2, 2); } } if (tm >= 0) { mg.globalAlpha = .35; mg.fillStyle = '#0c0814'; for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) if (!(S.vis[j * GW + i] >> tm & 1)) mg.fillRect(i * 2, j * 2, 2, 2); } mg.globalAlpha = 1;
+    mg.drawImage(base, 0, 0); if (!tint) { tint = Art.mk(GW, GH); tint.im = new ImageData(GW, GH); } const D = tint.im.data; for (let c = 0; c < GW * GH; c++) { const q = RGB[S.own[c]], dark = tm >= 0 && !(S.vis[c] >> tm & 1), land = M.cell[c], f = dark ? .45 : 1, o = c * 4; D[o] = land ? q[0] * f : 0; D[o + 1] = land ? q[1] * f : 0; D[o + 2] = land ? q[2] * f : 0; D[o + 3] = land ? dark ? 130 : 95 : dark ? 80 : 0; } tint.getContext('2d').putImageData(tint.im, 0, 0); mg.imageSmoothingEnabled = false; mg.drawImage(tint, 0, 0, 200, 120);
     for (const e of S.ents) if (tm < 0 || seenBy(e, tm)) { const z = e.t === 'city' ? 6 : 3; mg.fillStyle = '#120b1a'; mg.fillRect(e.x / 2 - z / 2 - 1, e.y / 2 - z / 2 - 1, z + 2, z + 2); mg.fillStyle = NATIONS[e.s].c; mg.fillRect(e.x / 2 - z / 2, e.y / 2 - z / 2, z, z); } for (const a of S.air) if (tm < 0 || airSeen(a, tm)) { mg.fillStyle = '#fff'; mg.fillRect(a.x / 2 - 1, a.y / 2 - 1, 2, 2); }
     for (const p of pings) { mg.strokeStyle = '#fff'; mg.strokeRect(p.x / 2 - 5, p.y / 2 - 5, 10, 10); }
     mg.strokeStyle = '#fff'; mg.lineWidth = 1.5; mg.beginPath(); [[0, 0], [innerWidth, 0], [innerWidth, innerHeight], [0, innerHeight]].forEach(([x, y], i) => { const p = Gfx.toWorld(x, y); i ? mg.lineTo(p.x / 2, p.y / 2) : mg.moveTo(p.x / 2, p.y / 2); }); mg.closePath(); mg.stroke();

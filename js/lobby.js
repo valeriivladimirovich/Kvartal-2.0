@@ -17,9 +17,9 @@ function lobby() {
   $('rnote').textContent = busy ? 'В этой комнате уже идёт бой. Дождитесь его конца.' : !me ? 'Бой начнёт создатель комнаты.' : total < 2 ? 'Ждём друзей. Или добавьте ИИ.' : cfg.rmode === 'coop' && cfg.rai < 1 ? 'Для совместной игры добавьте хотя бы один ИИ.' : cfg.rmode === 'coop' && n > 3 ? 'Против ИИ вместе играют до трёх человек.' : cfg.rmode === 'teams' ? 'Свободные места займёт ИИ. Команды: 1 и 3 против 2 и 4.' : 'Можно начинать.';
 }
 const cleanCfg = c => Object.fromEntries(['map', 'rmode', 'rai', 'k'].map(k => [k, OPT[k][1].some(([x]) => x === c[k]) ? c[k] : OPT[k][2]]));
-const people = () => { const seen = new Set(); return L.room.peers().filter(q => q.p && typeof q.p.nm === 'string' && typeof q.p.tok === 'string' && !q.p.g).sort((a, b) => (b.p.cr | 0) - (a.p.cr | 0) || (a.p.jt || 0) - (b.p.jt || 0) || (a.id < b.id ? -1 : 1)).filter(q => !seen.has(q.p.tok) && seen.add(q.p.tok)); };
+const people = () => { const seen = new Set(); return L.room.peers().filter(q => q.p && q.p.v === 3 && typeof q.p.nm === 'string' && typeof q.p.tok === 'string' && !q.p.g).sort((a, b) => (b.p.cr | 0) - (a.p.cr | 0) || (a.p.jt || 0) - (b.p.jt || 0) || (a.id < b.id ? -1 : 1)).filter(q => !seen.has(q.p.tok) && seen.add(q.p.tok)); };
 const hostOf = ps => ps[0];
-function card() { if (!L.room) return; L.room.set({ v: 2, nm: nick(), tok: L.tok, jt: L.jt, cr: L.host ? 1 : 0, ...(L.host ? { cfg: L.cfg } : {}) }); if (L.hall) L.hall.set(L.host ? { nm: nick(), rm: L.code, n: people().length } : {}); }
+function card() { if (!L.room) return; L.room.set({ v: 3, nm: nick(), tok: L.tok, jt: L.jt, cr: L.host ? 1 : 0, ...(L.host ? { cfg: L.cfg } : {}) }); if (L.hall) L.hall.set(L.host ? { nm: nick(), rm: L.code, n: people().length } : {}); }
 async function hall() { if (L.hall || !L.tr) return; try { L.hall = await L.tr.join('hall'); L.hall.on(lobby); lobby(); } catch { L.hall = null; } }
 async function enterRoom(code, host) {
   if (!L.tr || L.busy) return; L.busy = true; $('nonett').textContent = 'Входим…';
@@ -59,7 +59,7 @@ const fromHash = async () => { const m = /^#r-([a-z0-9]{3,6})$/.exec(location.ha
 // ---- загрузка страницы ----
 function boot(d) {
   Object.assign(Gfx.opt, { px: set.px, high: !!set.high }); G.auto = true; Snd.vol = set.vol; Gfx.init($('map')); pics = Gfx.portraits([...LISTS.air, ...LISTS.build, ...LISTS.army]); Over.setPics(pics); Gfx.resize(); Over.resize(); home(); $('load').hidden = true; requestAnimationFrame(frame);
-  if (d && d.S && d.S.v === 2) resume(d.S); else if (d && d.net) rejoin(d.net); else fromHash();
+  if (d && d.S && d.S.v === 3) resume(d.S); else if (d && d.net) rejoin(d.net); else fromHash();
 }
 const hot = window.claude && window.claude.hot; if (hot && hot.snapshot) hot.snapshot(() => G.mode === 'solo' && S && S.over === null ? { S } : G.mode === 'net' && !G.ended ? { net: store.get('net') } : {});
-setTimeout(() => { const go = d => { try { boot(d); } catch (e) { console.error(e); $('load').hidden = false; $('load').textContent = 'Не удалось включить 3D. Нужен браузер с WebGL 2 и включённым аппаратным ускорением.'; } }; if (hot && hot.ready) hot.ready(go); else go(hot && hot.data); }, 30);
+setTimeout(() => { const go = d => { try { boot(d); } catch (e) { console.error(e); $('load').hidden = false; $('load').textContent = 'Игра не запустилась. Обновите страницу или откройте её в свежем браузере.'; } }; if (hot && hot.ready) hot.ready(go); else go(hot && hot.data); }, 30);
