@@ -1,7 +1,7 @@
 'use strict';
 // Сетевая игра. Каждый считает бой у себя, по сети идут только команды (lockstep).
 // Комната — это набор «карточек»: у каждого игрока своя, все видят последнюю версию. Потеря сообщения не страшна: карточка всегда полная.
-const DELAY = 8, CHUNK = 2400; // команда срабатывает через 8 шагов = 0,4 с
+const DELAY = 8, CHUNK = 2000; // команда срабатывает через 8 шагов = 0,4 с
 
 // ---- транспорт 1: живая комната страницы на claude.ai ----
 function claudeTransport(ns) {
@@ -32,6 +32,10 @@ async function findTransport() {
 }
 
 // ---- упаковка снимка боя ----
+// сохранение и снимок: сетки земли и обзора сжаты повторами
+const GRIDS = ['own', 'vis', 'avis'];
+function dump(s) { const o = { ...s }; for (const g of GRIDS) { const a = s[g], l = []; for (let i = 0; i < a.length;) { let n = 1; while (a[i + n] === a[i]) n++; l.push(a[i], n); i += n; } o[g] = l; } return o; }
+function undump(s) { const o = { ...s }; for (const g of GRIDS) { const a = [], l = s[g]; for (let i = 0; i < l.length; i += 2) for (let n = l[i + 1]; n > 0; n--) a.push(l[i]); o[g] = a; } return o; }
 async function pack(s) { const b = new Uint8Array(await new Response(new Blob([s]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()); let o = ''; for (let i = 0; i < b.length; i += 8192) o += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return btoa(o); }
 async function unpack(t) { const b = Uint8Array.from(atob(t), c => c.charCodeAt(0)); return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text(); }
 
@@ -47,14 +51,14 @@ class Session {
     const seen = {};
     for (const { p } of this.room.peers()) {
       if (!p || p.g !== this.gid || typeof p.tok !== 'string') continue;
-      let s = S && !this.want0() ? S.sides.findIndex(q => q.tok === p.tok) : p.s; if (!(s >= 0 && s < 4)) continue;
+      let s = S && !this.want0() ? S.sides.findIndex(q => q.tok === p.tok) : p.s; if (!(s >= 0 && s < 8)) continue;
       if (Array.isArray(p.m) && p.m[0] !== this.heard[s]) { this.heard[s] = p.m[0]; if (this.hooks.chat && s !== this.me) this.hooks.chat(s, String(p.m[1]).slice(0, 120)); }
       if (s === this.me) continue;
       const o = seen[s], c = { ep: p.e | 0, k: +p.k || 0, n: +p.n || 0, c: Array.isArray(p.c) ? p.c.filter(q => Array.isArray(q) && Array.isArray(q[1])) : [], w: p.w, h: p.h, x: p.x, xa: p.xa };
       if (!o || c.ep > o.ep || c.ep === o.ep && c.k > o.k) seen[s] = c;
       if (S && p.d) for (const i in p.d) if (S.sides[i] && !this.drops[i] && p.d[i][0] === S.sides[i].ep) this.drops[i] = p.d[i];
     }
-    for (let s = 0; s < 4; s++) { const c = seen[s], o = this.info[s]; if (c) { c.here = true; this.info[s] = c; this.transfer(s, c); } else if (o) o.here = false; }
+    for (let s = 0; s < 8; s++) { const c = seen[s], o = this.info[s]; if (c) { c.here = true; this.info[s] = c; this.transfer(s, c); } else if (o) o.here = false; }
   }
   want0() { return this.want && !S; }
   authority() { for (let s = 0; s < S.sides.length; s++) if (s === this.me) { if (!this.want) return s; } else { const i = this.info[s]; if (S.sides[s].human && i && i.here && !i.w) return s; } return this.me; }
@@ -67,7 +71,7 @@ class Session {
     if (x[2] === this.rx.parts.length) { this.rx.parts.push(x[4]); this.rx.ack = x[2]; this.dirty = true; if (this.hooks.progress) this.hooks.progress(this.rx.parts.length / this.rx.n); if (this.rx.parts.length === x[3]) this.load(this.rx.parts.join('')); }
   }
   async load(t) {
-    try { const s = JSON.parse(await unpack(t)); if (s.gid !== this.gid) return; buildMap(s.seed, s.map); S = s; } catch { this.rx = null; return; }
+    try { let s = JSON.parse(await unpack(t)); if (s.gid !== this.gid) return; s = undump(s); buildMap(s.seed, s.map, s.size); S = s; } catch { this.rx = null; return; }
     this.me = S.sides.findIndex(q => q.tok === this.tok); this.want = false; this.hz = S.tick + DELAY; this.out = []; this.drops = {}; this.hist = {}; this.stall = 0; this.syncs++; this.dirty = true; if (this.hooks.loaded) this.hooks.loaded(); this.read(); this.publish();
   }
   ready(T) {
@@ -91,7 +95,7 @@ class Session {
     let n = S.tick; for (let s = 0; s < S.sides.length; s++) if (s !== this.me && S.sides[s].kind === 'human') { const i = this.info[s]; n = Math.min(n, i && i.ep === S.sides[s].ep ? i.n : S.sides[s].tk); }
     this.out = this.out.filter(c => c[0] > n);
   }
-  async give(s) { const raw = JSON.stringify(S), id = Math.random().toString(36).slice(2, 8), t = await pack(raw), parts = []; for (let i = 0; i < t.length; i += CHUNK) parts.push(t.slice(i, i + CHUNK)); const go = () => { if (this.tx && this.tx.to !== s) return setTimeout(go, 100); this.tx = { to: s, id, parts, i: 0 }; this.dirty = true; }; go(); }
+  async give(s) { const raw = JSON.stringify(dump(S)), id = Math.random().toString(36).slice(2, 8), t = await pack(raw), parts = []; for (let i = 0; i < t.length; i += CHUNK) parts.push(t.slice(i, i + CHUNK)); const go = () => { if (this.tx && this.tx.to !== s) return setTimeout(go, 100); this.tx = { to: s, id, parts, i: 0 }; this.dirty = true; }; go(); }
   // вызывается по таймеру; dt — секунды реального времени
   pump(dt) {
     this.now += dt; this.pubAt -= dt;
@@ -112,7 +116,7 @@ class Session {
     if (this.pubAt <= 0 && (this.dirty || this.pubAt < -1)) this.publish();
   }
   publish() {
-    this.dirty = false; this.pubAt = .08; const o = Object.assign({}, this.extra, { v: 2, g: this.gid, tok: this.tok, s: this.me, e: S ? S.sides[this.me].ep : 0, n: S ? S.tick : 0, k: this.want ? 1e9 : this.hz, c: this.out });
+    this.dirty = false; this.pubAt = .08; const o = Object.assign({}, this.extra, { v: 4, g: this.gid, tok: this.tok, s: this.me, e: S ? S.sides[this.me].ep : 0, n: S ? S.tick : 0, k: this.want ? 1e9 : this.hz, c: this.out });
     const t = S && Math.floor(S.tick / 100) * 100; if (t && this.hist[t] !== undefined) o.h = [t, this.hist[t]];
     if (this.want) o.w = 1; if (Object.keys(this.drops).length) o.d = this.drops; if (this.tx) o.x = [this.tx.to, this.tx.id, this.tx.i, this.tx.parts.length, this.tx.parts[this.tx.i]]; if (this.rx) o.xa = [this.rx.id, this.rx.ack]; if (this.chat) o.m = this.chat;
     this.room.set(o);
@@ -120,10 +124,9 @@ class Session {
   close() { this.closed = true; this.room.leave(); }
 }
 
-// ---- состав сторон: одинаково считает хост ----
-function makeSides(humans, o) {
-  const NAMES = ['Генерал Осокин', 'Генерал Рейн', 'Генерал Вальд'], l = humans.slice(0, 4).map(h => ({ name: h.name, tok: h.tok, kind: 'human', k: 1 }));
-  const total = clamp(o.mode === 'teams' ? 4 : l.length + o.ai, 2, 4); let b = 0; while (l.length < total) l.push({ name: NAMES[b++], tok: '', kind: 'ai', k: o.k });
-  if (o.mode === 'coop' && l.every(q => q.kind === 'human')) o = { ...o, mode: 'ffa' };
-  l.forEach((q, i) => { q.team = o.mode === 'coop' ? (q.kind === 'human' ? 0 : 1) : o.mode === 'teams' ? i % 2 : i; }); return l;
+// ---- состав сторон: одинаково считает хост. teams[i] — команда участника, bots — [{ k: сила, t: команда }] ----
+const BOTS = ['Генерал Осокин', 'Генерал Рейн', 'Генерал Вальд', 'Адмирал Лунд', 'Маршал Кассель', 'Полковник Дорн', 'Генерал Сайто'];
+function makeSides(humans, bots, teams) {
+  const l = humans.slice(0, 8).map((h, i) => ({ name: h.name, tok: h.tok, kind: 'human', k: 1, team: teams && teams[i] !== undefined ? teams[i] : i }));
+  bots.slice(0, 8 - l.length).forEach((b, i) => l.push({ name: BOTS[i], tok: '', kind: 'ai', k: b.k, team: b.t === undefined ? l.length : b.t })); return l;
 }
