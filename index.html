@@ -1,38 +1,56 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <title>Ночной рой</title>
-<meta name="claude:search" content="Прототип пиксельной стратегии в реальном времени о дронах и ракетах в вымышленном мире. Игрок разведывает карту, прокладывает маршруты залпов в обход ПВО, строит заводы, станции и ЗРК, рисует стрелки наступления бригадам. Вид сверху, смена дня и ночи, альбом набросков юнитов. RTS в духе DroneFlames и WorldBox.">
+<meta name="claude:search" content="Пиксельная 3D-стратегия в реальном времени о дронах, ракетах и ПВО в вымышленном мире. Играют один против ИИ или до четырёх человек по сети в комнатах с кодом. Разведка, маршруты ударов, авиация, флот, РЭБ, экономика, исследования, стрелки наступления. Смена дня и ночи, взрывы, дым. RTS в духе DroneFlames и WorldBox.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Handjet:wght@500;700&family=Pixelify+Sans:wght@700&display=swap">
 <link rel="stylesheet" href="css/style.css"></head>
 <body class="home">
-<canvas id="map" aria-label="Карта боевых действий"></canvas>
+<canvas id="map" aria-label="Поле боя"></canvas><canvas id="over"></canvas>
+<p id="load">Строим материк…</p>
 
 <header class="hud" id="top">
   <div class="res"><small>Деньги</small><span id="money"></span> <i id="money2"></i></div>
   <div class="res"><small>Боеприпасы</small><span id="ammo"></span> <i id="ammo2"></i></div>
   <div class="res" id="pw"><small>Энергия</small><span id="power"></span> <i id="power2"></i></div>
-  <div class="res"><small>Города</small><span id="score"></span></div>
-  <div class="grow"></div>
+  <ul id="who"></ul>
   <div id="speed" role="group" aria-label="Скорость"><button data-n="0" aria-label="Пауза">II</button><button data-n="1">1×</button><button data-n="2">2×</button><button data-n="4">4×</button></div>
-  <button id="snd">Звук есть</button><button id="menu">Меню</button>
+  <button id="talk" hidden>Чат</button><button id="menu">Меню</button>
 </header>
-<div class="hud" id="mid"><p id="alarm" role="status" hidden></p><p id="toast" role="status" hidden></p><ul id="log"></ul></div>
+<div class="hud" id="mid"><p id="alarm" role="status" hidden></p><p id="wait" role="status" hidden></p><p id="toast" role="status" hidden></p><ul id="log"></ul></div>
+<canvas class="hud" id="mini" width="200" height="120" aria-label="Мини-карта"></canvas>
+<form class="hud" id="chat" hidden><input id="msg" maxlength="120" autocomplete="off" placeholder="Сообщение всем" aria-label="Сообщение"><button>Сказать</button></form>
 <footer class="hud" id="bot">
-  <div id="row"><button id="t-air">Удар</button><button id="t-build">Строить</button>
-    <p id="tip"></p><button id="cancel" hidden>Отмена</button>
+  <div id="row"><div id="tabs" role="group" aria-label="Разделы"><button data-t="air">Удар</button><button data-t="build">Строить</button><button data-t="army">Армия</button><button data-t="tech">Наука</button></div>
+    <p id="tip"></p><button id="sell" hidden></button><button id="cancel" hidden>Отмена</button>
     <div id="salvo" role="group" aria-label="Размер залпа"><span>Залп</span><button data-n="1">1</button><button data-n="3">3</button><button data-n="6">6</button><button data-n="10">10</button></div>
-    <button id="ad"></button></div>
+    <button id="all">Вся армия</button><button id="ad"></button></div>
   <div id="cards"></div>
 </footer>
 
-<main id="title"><div>
-  <div><h1>Ночной рой</h1><p>Лазурия и Багрия делят один материк. Найдите слабое место в чужой ПВО и отправьте туда рой.</p></div>
-  <div><fieldset><legend>Противник</legend><label><input type="radio" name="diff" value="0.7"><span>Осторожный</span></label><label><input type="radio" name="diff" value="1" checked><span>Ровня</span></label><label><input type="radio" name="diff" value="1.35"><span>Жёсткий</span></label></fieldset>
-  <div class="acts"><button class="main" id="go">Новая игра</button><button id="cont" hidden>Продолжить</button><button id="book">Наброски</button></div></div>
+<main id="title"><div class="wide">
+  <div><h1>Ночной рой</h1><p>Найдите слабое место в чужой ПВО и отправьте туда рой. Свой свет в окнах тоже придётся защищать.</p></div>
+  <div class="acts"><button class="main" id="solo">Играть</button><button class="main two" id="pals">С друзьями</button><button id="cont" hidden>Продолжить</button><button id="book">Альбом</button><button id="cog">Настройки</button><claude-share></claude-share><claude-comment></claude-comment></div>
 </div></main>
-<section id="end" hidden><div><h2 id="endt"></h2><p id="endp"></p><div class="acts"><button class="main" id="again">Ещё раз</button><button id="tohome">В меню</button></div></div></section>
-<dialog id="album" aria-labelledby="bt"><div class="dh"><h2 id="bt">Наброски</h2><button id="closebook">Закрыть</button></div><ul id="sheet"></ul></dialog>
 
-<script src="js/sprites.js"></script><script src="js/world.js"></script><script src="js/sim.js"></script><script src="js/ai.js"></script><script src="js/render.js"></script><script src="js/ui.js"></script>
+<dialog id="dsolo"><div class="dh"><h2>Новый бой</h2><button data-x>Закрыть</button></div>
+  <div id="opts"></div><button class="main" id="go">В бой</button></dialog>
+<dialog id="dpals"><div class="dh"><h2 id="palt">С друзьями</h2><button data-x>Закрыть</button></div>
+  <div id="nonet"><p id="nonett">Ищем связь…</p></div>
+  <div id="lob1" hidden><label class="fld">Ваше имя<input id="nick" maxlength="16" autocomplete="nickname"></label>
+    <div class="acts"><button class="main" id="mkroom">Создать комнату</button></div>
+    <form id="joinf" class="acts"><label class="fld">Код комнаты<input id="code" maxlength="6" autocomplete="off" autocapitalize="off" spellcheck="false"></label><button>Войти</button></form>
+    <h3>Открытые комнаты</h3><ul id="open"></ul></div>
+  <div id="lob2" hidden><p class="code">Код комнаты <b id="rcode"></b> <button id="copy">Скопировать ссылку</button></p><p id="share"></p>
+    <ul id="ppl"></ul><div id="ropts"></div><p id="rnote"></p><div class="acts"><button class="main" id="rgo">Начать бой</button><button id="rleave">Выйти из комнаты</button></div></div>
+</dialog>
+<dialog id="dcog"><div class="dh"><h2>Настройки</h2><button data-x>Закрыть</button></div><div id="sopts"></div>
+  <label class="fld">Громкость<input type="range" id="vol" min="0" max="1" step=".05"></label></dialog>
+<dialog id="album"><div class="dh"><h2>Альбом</h2><button data-x>Закрыть</button></div><ul id="sheet"></ul></dialog>
+<dialog id="dmenu"><div class="dh"><h2>Пауза</h2><button data-x>Продолжить</button></div><p id="mnote"></p><div class="acts"><button id="mcog">Настройки</button><button id="mbook">Альбом</button><button id="mgg">Сдаться</button><button id="mhome">Выйти в меню</button></div></dialog>
+<section id="end" hidden><div><h2 id="endt"></h2><div class="scroll"><table id="endp"></table></div><div class="acts"><button class="main" id="again">Ещё раз</button><button id="watch">Осмотреть поле</button><button id="tohome">В меню</button></div></div></section>
+
+<script src="vendor/three.min.js"></script>
+<script src="js/det.js"></script><script src="js/map.js"></script><script src="js/sim.js"></script><script src="js/ai.js"></script><script src="js/net.js"></script>
+<script src="js/models.js"></script><script src="js/gfx.js"></script><script src="js/audio.js"></script><script src="js/overlay.js"></script><script src="js/ui.js"></script><script src="js/lobby.js"></script>
 </body></html>

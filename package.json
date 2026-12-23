@@ -1,0 +1,1 @@
+{ "name": "night-swarm", "version": "2.0.0", "private": true, "engines": { "node": ">=18" }, "scripts": { "start": "node server.js", "test": "node test/globals.js && node test/core.js && node test/net.js" } }
