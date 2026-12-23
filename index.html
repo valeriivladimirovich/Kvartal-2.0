@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<title>Ночной рой</title>
+<meta name="claude:search" content="Прототип пиксельной стратегии в реальном времени о дронах и ракетах в вымышленном мире. Игрок разведывает карту, прокладывает маршруты залпов в обход ПВО, строит заводы, станции и ЗРК, рисует стрелки наступления бригадам. Вид сверху, смена дня и ночи, альбом набросков юнитов. RTS в духе DroneFlames и WorldBox.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Handjet:wght@500;700&family=Pixelify+Sans:wght@700&display=swap">
+<link rel="stylesheet" href="css/style.css"></head>
+<body class="home">
+<canvas id="map" aria-label="Карта боевых действий"></canvas>
+
+<header class="hud" id="top">
+  <div class="res"><small>Деньги</small><span id="money"></span> <i id="money2"></i></div>
+  <div class="res"><small>Боеприпасы</small><span id="ammo"></span> <i id="ammo2"></i></div>
+  <div class="res" id="pw"><small>Энергия</small><span id="power"></span> <i id="power2"></i></div>
+  <div class="res"><small>Города</small><span id="score"></span></div>
+  <div class="grow"></div>
+  <div id="speed" role="group" aria-label="Скорость"><button data-n="0" aria-label="Пауза">II</button><button data-n="1">1×</button><button data-n="2">2×</button><button data-n="4">4×</button></div>
+  <button id="snd">Звук есть</button><button id="menu">Меню</button>
+</header>
+<div class="hud" id="mid"><p id="alarm" role="status" hidden></p><p id="toast" role="status" hidden></p><ul id="log"></ul></div>
+<footer class="hud" id="bot">
+  <div id="row"><button id="t-air">Удар</button><button id="t-build">Строить</button>
+    <p id="tip"></p><button id="cancel" hidden>Отмена</button>
+    <div id="salvo" role="group" aria-label="Размер залпа"><span>Залп</span><button data-n="1">1</button><button data-n="3">3</button><button data-n="6">6</button><button data-n="10">10</button></div>
+    <button id="ad"></button></div>
+  <div id="cards"></div>
+</footer>
+
+<main id="title"><div>
+  <div><h1>Ночной рой</h1><p>Лазурия и Багрия делят один материк. Найдите слабое место в чужой ПВО и отправьте туда рой.</p></div>
+  <div><fieldset><legend>Противник</legend><label><input type="radio" name="diff" value="0.7"><span>Осторожный</span></label><label><input type="radio" name="diff" value="1" checked><span>Ровня</span></label><label><input type="radio" name="diff" value="1.35"><span>Жёсткий</span></label></fieldset>
+  <div class="acts"><button class="main" id="go">Новая игра</button><button id="cont" hidden>Продолжить</button><button id="book">Наброски</button></div></div>
+</div></main>
+<section id="end" hidden><div><h2 id="endt"></h2><p id="endp"></p><div class="acts"><button class="main" id="again">Ещё раз</button><button id="tohome">В меню</button></div></div></section>
+<dialog id="album" aria-labelledby="bt"><div class="dh"><h2 id="bt">Наброски</h2><button id="closebook">Закрыть</button></div><ul id="sheet"></ul></dialog>
+
+<script src="js/sprites.js"></script><script src="js/world.js"></script><script src="js/sim.js"></script><script src="js/ai.js"></script><script src="js/render.js"></script><script src="js/ui.js"></script>
+</body></html>
